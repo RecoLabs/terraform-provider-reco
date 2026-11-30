@@ -9,7 +9,7 @@ import (
 	"github.com/recolabs/terraform-provider-reco/internal/provider"
 )
 
-//go:generate go tool tfplugindocs generate --provider-name reco
+//go:generate go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs@v0.25.0 generate --provider-name reco
 
 var version = "dev"
 
