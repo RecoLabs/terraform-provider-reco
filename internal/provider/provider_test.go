@@ -49,7 +49,10 @@ func TestProvider_registersAllResourcesAndDataSources(t *testing.T) {
 		dataSources = append(dataSources, resp.TypeName)
 	}
 	slices.Sort(dataSources)
-	wantDataSources := []string{"reco_api_keys", "reco_integrations", "reco_policies", "reco_posture_checks", "reco_roles", "reco_users"}
+	wantDataSources := []string{
+		"reco_api_keys", "reco_integrations", "reco_policies", "reco_posture_checks", "reco_roles",
+		"reco_threat_detection_exclusions", "reco_users",
+	}
 	if !slices.Equal(dataSources, wantDataSources) {
 		t.Errorf("data sources = %v, want %v", dataSources, wantDataSources)
 	}

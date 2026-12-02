@@ -104,6 +104,7 @@ func dataSourceCases() []dataSourceCase {
 				"policy_type": "POLICY_TYPE_POSTURE", "apps.0": "GSUITE", "tags.0": "t1",
 			},
 		},
+		threatDetectionExclusionsCase(),
 		{
 			typeName: "reco_integrations", listAttr: "integrations", listPath: "/integrations/list", errorTitle: "Error listing integrations", paginated: true,
 			seed: func(srv *fakereco.Server, n int) {
@@ -118,6 +119,39 @@ func dataSourceCases() []dataSourceCase {
 				"instance_id": "inst-0", "app": "GSUITE", "status": "CONNECTED", "has_new_endpoints": "true",
 				"last_updated_by": "admin@example.com", "severity_config": "DEFAULT",
 			},
+		},
+	}
+}
+
+func threatDetectionExclusionsCase() dataSourceCase {
+	return dataSourceCase{
+		typeName: "reco_threat_detection_exclusions", listAttr: "exclusions", listPath: "/exclusions/list",
+		errorTitle: "Error listing threat detection exclusions", paginated: true,
+		seed: func(srv *fakereco.Server, n int) {
+			for i := range n {
+				validUntil := "2026-12-31T00:00:00Z"
+				srv.SeedExclusion(client.ThreatDetectionExclusion{
+					Name:        fmt.Sprintf("exclusion-%d", i),
+					Description: "suppress alerts",
+					Expression:  "$.actor.email = 'svc@example.com'",
+					PolicyIDs:   []string{"policy-1"},
+					InstanceIDs: []string{"inst-1"},
+					State:       client.ExclusionStateOnTemporary,
+					ValidUntil:  &validUntil,
+					PolicyID:    "policy-1",
+					PolicyName:  "Admin role granted",
+					Apps:        []string{"GSUITE"},
+					CreatedBy:   "admin@example.com",
+				})
+			}
+		},
+		firstItem: map[string]string{
+			"id": "exclusion-1", "name": "exclusion-0", "description": "suppress alerts",
+			"expression": "$.actor.email = 'svc@example.com'", "is_global": "false",
+			"policy_ids.0": "policy-1", "instance_ids.0": "inst-1",
+			"state": "VIOLATION_EXCLUSION_STATE_ON_TEMPORARY", "valid_until": "2026-12-31T00:00:00Z",
+			"policy_id": "policy-1", "policy_name": "Admin role granted", "apps.0": "GSUITE",
+			"created_by": "admin@example.com", "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
 		},
 	}
 }

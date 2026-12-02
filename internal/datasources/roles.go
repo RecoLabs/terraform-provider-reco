@@ -55,9 +55,9 @@ func (d *rolesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, 
 				Computed:    true,
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
-						attrName:      schema.StringAttribute{Computed: true, Description: "Role name."},
-						"description": schema.StringAttribute{Computed: true, Description: "Role description."},
-						"permissions": schema.ListAttribute{Computed: true, ElementType: types.StringType, Description: "Permissions granted by this role."},
+						attrName:        schema.StringAttribute{Computed: true, Description: "Role name."},
+						attrDescription: schema.StringAttribute{Computed: true, Description: "Role description."},
+						"permissions":   schema.ListAttribute{Computed: true, ElementType: types.StringType, Description: "Permissions granted by this role."},
 						"resources": schema.ListNestedAttribute{
 							Computed:    true,
 							Description: "Fine-grained resource-level permissions attached to this role.",

@@ -55,7 +55,7 @@ func (d *policiesDataSource) Schema(_ context.Context, _ datasource.SchemaReques
 					Attributes: map[string]schema.Attribute{
 						"id":          schema.StringAttribute{Computed: true, Description: "Policy ID."},
 						attrName:      schema.StringAttribute{Computed: true, Description: "Policy name."},
-						"apps":        schema.ListAttribute{Computed: true, ElementType: types.StringType, Description: "Associated applications."},
+						attrApps:      schema.ListAttribute{Computed: true, ElementType: types.StringType, Description: "Associated applications."},
 						"severity":    schema.StringAttribute{Computed: true, Description: "Severity level."},
 						"status":      schema.StringAttribute{Computed: true, Description: "Policy status (active/inactive)."},
 						"policy_type": schema.StringAttribute{Computed: true, Description: "Policy type."},

@@ -60,6 +60,7 @@ resource "reco_user" "alice" {
 | `reco_roles` | All roles |
 | `reco_api_keys` | All API keys (without secrets) |
 | `reco_policies` | All threat detection policies |
+| `reco_threat_detection_exclusions` | All threat detection alert suppression exclusions |
 | `reco_posture_checks` | All posture checks |
 | `reco_integrations` | All connected integrations |
 

@@ -158,6 +158,7 @@ func (p *recoProvider) Resources(_ context.Context) []func() resource.Resource {
 func (p *recoProvider) DataSources(_ context.Context) []func() datasource.DataSource {
 	return []func() datasource.DataSource{
 		datasources.NewPoliciesDataSource,
+		datasources.NewThreatDetectionExclusionsDataSource,
 		datasources.NewRolesDataSource,
 		datasources.NewIntegrationsDataSource,
 		datasources.NewUsersDataSource,
