@@ -97,6 +97,20 @@ func TestDefaultBackoff(t *testing.T) {
 	}
 }
 
+func TestDefaultPacersAreProcessWide(t *testing.T) {
+	a := New("https://api.example.test", "k", "test")
+	b := New("https://api.example.test", "k", "test", WithRequestPacing(DefaultReadInterval, DefaultWriteInterval))
+	if a.readPacer != defaultReadPacer || a.writePacer != defaultWritePacer {
+		t.Fatal("New did not use the shared pacers")
+	}
+	if b.readPacer != a.readPacer || b.writePacer != a.writePacer {
+		t.Fatal("WithRequestPacing replaced the shared default pacers")
+	}
+	if got := New("http://127.0.0.1:9", "k", "test"); got.readPacer != nil || got.writePacer != nil {
+		t.Fatal("loopback client should not be paced")
+	}
+}
+
 func TestPacerReserve(t *testing.T) {
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	p := &pacer{interval: 3 * time.Second}

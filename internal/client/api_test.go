@@ -648,6 +648,29 @@ func TestClient_stopsRetryingWhenTheRetryBudgetIsSpent(t *testing.T) {
 	}
 }
 
+func TestClient_waitsForRetryAfterWithinTheBudget(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if hits.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_, _ = w.Write([]byte(`{"roles":[]}`))
+	}))
+	defer srv.Close()
+
+	// The budget equals the hint. Time already spent on the first response must
+	// not turn that hint into an immediate failure.
+	c := client.New(srv.URL, "k", "test", client.WithRetryBudget(time.Second))
+	if _, err := c.ListAllRoles(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := hits.Load(); got != 2 {
+		t.Errorf("made %d requests, want 2", got)
+	}
+}
+
 func TestClient_retryAfterBeyondTheBudgetFailsFast(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Retry-After", "120")

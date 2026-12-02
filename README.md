@@ -1,6 +1,6 @@
 # Terraform Provider for Reco
 
-Manage [Reco](https://www.reco.ai) configuration as code: users, roles, API keys, posture checks, and threat detection policies.
+Manage [Reco](https://www.reco.ai) configuration as code: users, roles, API keys, automation rules, posture checks, and threat detection policies.
 
 Documentation is published on the [Terraform Registry](https://registry.terraform.io/providers/recolabs/reco/latest/docs).
 
@@ -51,6 +51,7 @@ resource "reco_user" "alice" {
 | `reco_compliance_framework` | Custom compliance framework with its controls |
 | `reco_threat_detection_policy` | Behavioral threat detection policy |
 | `reco_threat_detection_exclusion` | Threat detection alert suppression exclusion |
+| `reco_automation_rule` | Automation rule that runs actions when an event matches |
 
 ## Data Sources
 

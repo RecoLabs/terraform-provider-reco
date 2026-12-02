@@ -152,6 +152,7 @@ func (p *recoProvider) Resources(_ context.Context) []func() resource.Resource {
 		resources.NewThreatDetectionPolicyResource,
 		resources.NewThreatDetectionExclusionResource,
 		resources.NewApiKeyResource,
+		resources.NewAutomationRuleResource,
 	}
 }
 

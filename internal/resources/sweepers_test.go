@@ -40,6 +40,9 @@ func init() {
 		Name: "reco_posture_check", F: sweeperFunc(sweepPostureChecks),
 		Dependencies: []string{"reco_compliance_framework"}, // frameworks map controls to posture checks
 	})
+	resource.AddTestSweepers("reco_automation_rule", &resource.Sweeper{
+		Name: "reco_automation_rule", F: sweeperFunc(sweepAutomationRules),
+	})
 	resource.AddTestSweepers("reco_threat_detection_exclusion", &resource.Sweeper{
 		Name: "reco_threat_detection_exclusion", F: sweeperFunc(sweepExclusions),
 	})
@@ -125,6 +128,22 @@ func sweepPostureChecks(ctx context.Context, c *client.Client) error {
 		if isSweepable(checks[i].Name) {
 			if err := c.DeletePostureCheck(ctx, checks[i].ID); err != nil && !client.IsNotFound(err) {
 				errs = append(errs, fmt.Errorf("delete posture check %q: %w", checks[i].Name, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func sweepAutomationRules(ctx context.Context, c *client.Client) error {
+	rules, err := c.ListAllAutomationRules(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for i := range rules {
+		if isSweepable(rules[i].Name) {
+			if err := c.DeleteAutomationRule(ctx, rules[i].ID); err != nil && !client.IsNotFound(err) {
+				errs = append(errs, fmt.Errorf("delete automation rule %q: %w", rules[i].Name, err))
 			}
 		}
 	}

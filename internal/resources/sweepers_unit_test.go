@@ -15,37 +15,12 @@ func TestSweepers_deleteOnlyAcceptanceTestObjects(t *testing.T) {
 	srv := fakereco.New(t)
 	c := client.New(srv.URL, fakereco.APIKey, "test")
 	ctx := context.Background()
-
-	srv.SeedUser(client.RecoUser{EmailAddress: "tf-acc-a" + acctestutil.EmailDomain})
-	srv.SeedUser(client.RecoUser{EmailAddress: "tf-acc-b@example.com"}) // right prefix, wrong domain
-	srv.SeedUser(client.RecoUser{EmailAddress: "alice" + acctestutil.EmailDomain})
-	srv.SeedUser(client.RecoUser{EmailAddress: "alice@acme.com"})
-
-	srv.SeedRole(client.RecoRole{Name: "tf-acc-role"})
-	srv.SeedRole(client.RecoRole{Name: "prod-role"})
-	srv.SeedRole(client.RecoRole{Name: "TF-ACC-upper"})
-	srv.SeedRole(client.RecoRole{Name: "tf-acc-system", Type: "USER_ROLE_TYPE_SYSTEM"})
-
-	srv.SeedAPIKey(client.ApiKey{Name: "tf-acc-key"})
-	srv.SeedAPIKey(client.ApiKey{Name: "ci-deploy-key"})
-	srv.SeedAPIKey(client.ApiKey{Name: "my-tf-acc-key"})
-
-	srv.SeedPostureCheck(client.PostureCheck{Name: "tf-acc-posture"})
-	srv.SeedPostureCheck(client.PostureCheck{Name: "Real posture check"})
-
-	srv.SeedComplianceFramework(client.ComplianceFramework{Title: "tf-acc-framework"}, nil)
-	srv.SeedComplianceFramework(client.ComplianceFramework{Title: "Real framework"}, nil)
-
-	srv.SeedPolicy(client.ThreatDetectionPolicy{Name: "tf-acc-policy"})
-	srv.SeedPolicy(client.ThreatDetectionPolicy{Name: "Real ITDR policy"})
-
-	srv.SeedExclusion(client.ThreatDetectionExclusion{Name: "tf-acc-exclusion"})
-	srv.SeedExclusion(client.ThreatDetectionExclusion{Name: "Real exclusion"})
+	seedSweepFixtures(srv)
 
 	for name, sweep := range map[string]func(context.Context, *client.Client) error{
 		"users": sweepUsers, "roles": sweepRoles, "api keys": sweepAPIKeys,
 		"posture checks": sweepPostureChecks, "policies": sweepPolicies, "exclusions": sweepExclusions,
-		"compliance frameworks": sweepComplianceFrameworks,
+		"compliance frameworks": sweepComplianceFrameworks, "automation rules": sweepAutomationRules,
 	} {
 		if err := sweep(ctx, c); err != nil {
 			t.Fatalf("sweep %s: %v", name, err)
@@ -83,11 +58,48 @@ func TestSweepers_deleteOnlyAcceptanceTestObjects(t *testing.T) {
 	assertSet(t, "policies", policies, "Real ITDR policy")
 	assertSet(t, "exclusions", exclusions, "Real exclusion")
 
+	var rules []string //nolint:prealloc // sizes are only known after the sweep
+	for _, rule := range srv.AutomationRules() {
+		rules = append(rules, rule.Name)
+	}
+	assertSet(t, "automation rules", rules, "Real automation rule")
+
 	var frameworks []string //nolint:prealloc // sizes are only known after the sweep
 	for _, f := range srv.ComplianceFrameworks() {
 		frameworks = append(frameworks, f.Title)
 	}
 	assertSet(t, "compliance frameworks", frameworks, "Built-in framework", "Real framework")
+}
+
+func seedSweepFixtures(srv *fakereco.Server) {
+	srv.SeedUser(client.RecoUser{EmailAddress: "tf-acc-a" + acctestutil.EmailDomain})
+	srv.SeedUser(client.RecoUser{EmailAddress: "tf-acc-b@example.com"}) // right prefix, wrong domain
+	srv.SeedUser(client.RecoUser{EmailAddress: "alice" + acctestutil.EmailDomain})
+	srv.SeedUser(client.RecoUser{EmailAddress: "alice@acme.com"})
+
+	srv.SeedRole(client.RecoRole{Name: "tf-acc-role"})
+	srv.SeedRole(client.RecoRole{Name: "prod-role"})
+	srv.SeedRole(client.RecoRole{Name: "TF-ACC-upper"})
+	srv.SeedRole(client.RecoRole{Name: "tf-acc-system", Type: "USER_ROLE_TYPE_SYSTEM"})
+
+	srv.SeedAPIKey(client.ApiKey{Name: "tf-acc-key"})
+	srv.SeedAPIKey(client.ApiKey{Name: "ci-deploy-key"})
+	srv.SeedAPIKey(client.ApiKey{Name: "my-tf-acc-key"})
+
+	srv.SeedPostureCheck(client.PostureCheck{Name: "tf-acc-posture"})
+	srv.SeedPostureCheck(client.PostureCheck{Name: "Real posture check"})
+
+	srv.SeedComplianceFramework(client.ComplianceFramework{Title: "tf-acc-framework"}, nil)
+	srv.SeedComplianceFramework(client.ComplianceFramework{Title: "Real framework"}, nil)
+
+	srv.SeedPolicy(client.ThreatDetectionPolicy{Name: "tf-acc-policy"})
+	srv.SeedPolicy(client.ThreatDetectionPolicy{Name: "Real ITDR policy"})
+
+	srv.SeedExclusion(client.ThreatDetectionExclusion{Name: "tf-acc-exclusion"})
+	srv.SeedExclusion(client.ThreatDetectionExclusion{Name: "Real exclusion"})
+
+	srv.SeedAutomationRule(client.AutomationRule{Name: "tf-acc-rule"})
+	srv.SeedAutomationRule(client.AutomationRule{Name: "Real automation rule"})
 }
 
 func TestSweepers_continuePastFailedDeletes(t *testing.T) {

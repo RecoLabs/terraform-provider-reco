@@ -9,6 +9,7 @@ FEATURES:
 * **New Resource:** `reco_compliance_framework`
 * **New Resource:** `reco_threat_detection_policy`
 * **New Resource:** `reco_threat_detection_exclusion`
+* **New Resource:** `reco_automation_rule`
 * **New Data Source:** `reco_users`
 * **New Data Source:** `reco_roles`
 * **New Data Source:** `reco_api_keys`

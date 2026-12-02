@@ -58,22 +58,26 @@ type failRule struct {
 type Server struct {
 	*httptest.Server
 
-	mu                   sync.Mutex
-	seq                  int
-	users                []client.RecoUser
-	roles                []client.RecoRole
-	posture              []client.PostureCheck
-	postureDefs          map[string]client.PostureCheckDefinition
-	policies             []client.ThreatDetectionPolicy
-	policyInstanceStatus map[string]map[string]string
-	exclusions           []client.ThreatDetectionExclusion
-	keys                 []client.ApiKey
-	integs               []client.Integration
-	frameworks           []client.ComplianceFramework
-	controls             map[string][]client.ComplianceControl
-	fwCache              map[string][]byte // nil unless CacheComplianceList was called
-	fails                []failRule
-	requests             []string
+	mu                       sync.Mutex
+	seq                      int
+	users                    []client.RecoUser
+	roles                    []client.RecoRole
+	posture                  []client.PostureCheck
+	postureDefs              map[string]client.PostureCheckDefinition
+	policies                 []client.ThreatDetectionPolicy
+	policyInstanceStatus     map[string]map[string]string
+	exclusions               []client.ThreatDetectionExclusion
+	automationRules          []client.AutomationRule
+	keys                     []client.ApiKey
+	integs                   []client.Integration
+	frameworks               []client.ComplianceFramework
+	controls                 map[string][]client.ComplianceControl
+	fwCache                  map[string][]byte // nil unless CacheComplianceList was called
+	fails                    []failRule
+	requests                 []string
+	automationRuleListHides  int
+	staleAutomationRule      *client.AutomationRule
+	staleAutomationRulesLeft int
 }
 
 // New starts a fake API and shuts it down when the test ends.
@@ -420,6 +424,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.servePolicies(w, r, rest)
 	case "exclusions":
 		s.serveExclusions(w, r, rest)
+	case "automation-rules":
+		s.serveAutomationRules(w, r, rest)
 	case "api-keys":
 		s.serveAPIKeys(w, r, rest)
 	case "integrations":
@@ -916,6 +922,344 @@ func exclusionFromDefinition(def client.ThreatDetectionExclusionDefinition, poli
 	return ex
 }
 
+// SeedAutomationRule adds a rule and returns its ID. The ID is kept when already set.
+func (s *Server) SeedAutomationRule(rule client.AutomationRule) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if rule.ID == "" {
+		rule.ID = s.nextUUID()
+	}
+	if rule.Version == 0 {
+		rule.Version = 1
+	}
+	if rule.CreatedAt == nil {
+		created := epoch
+		rule.CreatedAt = &created
+		rule.UpdatedAt = &created
+	}
+	s.automationRules = append(s.automationRules, rule)
+	return rule.ID
+}
+
+// AutomationRules returns a copy of the current automation rules.
+func (s *Server) AutomationRules() []client.AutomationRule {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]client.AutomationRule(nil), s.automationRules...)
+}
+
+// DeleteAutomationRule removes a rule behind the provider's back.
+func (s *Server) DeleteAutomationRule(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return remove(&s.automationRules, func(rule client.AutomationRule) bool { return rule.ID == id })
+}
+
+func (s *Server) serveAutomationRules(w http.ResponseWriter, r *http.Request, rest string) {
+	switch {
+	case r.Method == http.MethodPost && rest == "create":
+		s.createAutomationRule(w, r)
+	case r.Method == http.MethodGet && rest == "list":
+		s.listAutomationRules(w, r)
+	case r.Method == http.MethodPut && rest == "update":
+		s.updateAutomationRule(w, r)
+	case r.Method == http.MethodPut && strings.HasSuffix(rest, "/state"):
+		s.setAutomationRuleState(w, r, strings.TrimSuffix(rest, "/state"))
+	case r.Method == http.MethodDelete && rest != "" && !strings.Contains(rest, "/"):
+		s.deleteAutomationRule(w, rest)
+	default:
+		writeError(w, http.StatusNotFound, "no such automation-rules endpoint")
+	}
+}
+
+func (s *Server) createAutomationRule(w http.ResponseWriter, r *http.Request) {
+	var req client.CreateAutomationRuleRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if msg := validateAutomationRuleDefinition(req.Definition); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	for i := range req.Definition.Actions {
+		req.Definition.Actions[i].ID = "" // create ignores client action ids
+	}
+	rule, msg := s.ruleFromDefinition(req.Definition, nil)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	rule.ID = s.nextUUID()
+	rule.Enabled = req.Enabled
+	rule.Version = 1
+	rule.Origin = "API"
+	rule.TriggerLabel = automationTriggerLabel(rule.TriggerEventType)
+	created := epoch
+	rule.CreatedAt = &created
+	rule.UpdatedAt = &created
+	rule.CreatedBy = "tf-test@example.com"
+	s.automationRules = append(s.automationRules, rule)
+	writeJSON(w, client.AutomationRuleResponse{AutomationRule: rule})
+}
+
+// HideNextAutomationRuleLists makes the next n automation-rule list calls return no
+// rows, the same way a read can miss a rule until ClickHouse catches up with Postgres.
+func (s *Server) HideNextAutomationRuleLists(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.automationRuleListHides = n
+}
+
+// ShowStaleAutomationRule makes the next n list calls return rule instead of the
+// current row with the same id, or include it when the current row is already gone.
+func (s *Server) ShowStaleAutomationRule(rule client.AutomationRule, n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.staleAutomationRule = &rule
+	s.staleAutomationRulesLeft = n
+}
+
+func (s *Server) listAutomationRules(w http.ResponseWriter, r *http.Request) {
+	if s.automationRuleListHides > 0 {
+		s.automationRuleListHides--
+		writeJSON(w, map[string]any{"totalResults": 0, "itemsPerPage": 0, "automationRules": []client.AutomationRule{}})
+		return
+	}
+	page, total, ok := filterAndPage(w, r, s.automationRules, automationRuleFilterField)
+	if !ok {
+		return
+	}
+	page, total = s.overlayStaleAutomationRule(r, page, total)
+	writeJSON(w, map[string]any{
+		"totalResults": total, "itemsPerPage": len(page), "automationRules": nonNil(page),
+	})
+}
+
+func automationRuleFilterField(rule client.AutomationRule, field string) string {
+	switch field {
+	case "id":
+		return rule.ID
+	case "name":
+		return rule.Name
+	default:
+		return ""
+	}
+}
+
+func (s *Server) overlayStaleAutomationRule(r *http.Request, page []client.AutomationRule, total int) ([]client.AutomationRule, int) {
+	if s.staleAutomationRulesLeft <= 0 || s.staleAutomationRule == nil {
+		return page, total
+	}
+	snap := *s.staleAutomationRule
+	s.staleAutomationRulesLeft--
+	matched, ok := filterOnly(httptest.NewRecorder(), r, []client.AutomationRule{snap}, automationRuleFilterField)
+	if !ok || len(matched) == 0 {
+		return page, total
+	}
+	for i := range page {
+		if page[i].ID == snap.ID {
+			page[i] = snap
+			return page, total
+		}
+	}
+	return append(page, snap), total + 1
+}
+
+func (s *Server) updateAutomationRule(w http.ResponseWriter, r *http.Request) {
+	var req client.UpdateAutomationRuleRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	current, ok := s.findAutomationRule(req.ID)
+	if !ok {
+		writeError(w, http.StatusNotFound, "automation rule not found")
+		return
+	}
+	if req.Version != 0 && req.Version != current.Version {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("automation rule version %d is not the current version", req.Version))
+		return
+	}
+	if msg := validateAutomationRuleDefinition(req.Definition); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	updated, msg := s.ruleFromDefinition(req.Definition, &current)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	updated.ID = current.ID
+	updated.Enabled = current.Enabled
+	updated.Version = current.Version + 1
+	updated.Origin = current.Origin
+	updated.CreatedAt = current.CreatedAt
+	updated.CreatedBy = current.CreatedBy
+	updated.CreatedByID = current.CreatedByID
+	updated.TriggerLabel = automationTriggerLabel(updated.TriggerEventType)
+	now := time.Now().UTC().Format(time.RFC3339)
+	updated.UpdatedAt = &now
+	updated.UpdatedBy = "tf-test@example.com"
+	s.storeAutomationRule(updated)
+	writeJSON(w, client.AutomationRuleResponse{AutomationRule: updated})
+}
+
+func (s *Server) setAutomationRuleState(w http.ResponseWriter, r *http.Request, id string) {
+	var req client.SetAutomationRuleStateRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	current, ok := s.findAutomationRule(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "automation rule not found")
+		return
+	}
+	current.Enabled = req.Enabled
+	current.Version++
+	now := time.Now().UTC().Format(time.RFC3339)
+	current.UpdatedAt = &now
+	current.UpdatedBy = "tf-test@example.com"
+	s.storeAutomationRule(current)
+	writeJSON(w, client.AutomationRuleResponse{AutomationRule: current})
+}
+
+func (s *Server) deleteAutomationRule(w http.ResponseWriter, id string) {
+	if !remove(&s.automationRules, func(rule client.AutomationRule) bool { return rule.ID == id }) {
+		writeError(w, http.StatusNotFound, "automation rule not found")
+		return
+	}
+	writeJSON(w, struct{}{})
+}
+
+func (s *Server) findAutomationRule(id string) (client.AutomationRule, bool) {
+	for i := range s.automationRules {
+		if s.automationRules[i].ID == id {
+			return s.automationRules[i], true
+		}
+	}
+	return client.AutomationRule{}, false
+}
+
+func (s *Server) storeAutomationRule(rule client.AutomationRule) {
+	for i := range s.automationRules {
+		if s.automationRules[i].ID == rule.ID {
+			s.automationRules[i] = rule
+			return
+		}
+	}
+}
+
+func (s *Server) ruleFromDefinition(def client.AutomationRuleDefinition, current *client.AutomationRule) (client.AutomationRule, string) {
+	rule := client.AutomationRule{
+		Name:             def.Name,
+		Description:      def.Description,
+		TriggerEventType: def.TriggerEventType,
+		FilterExpression: def.FilterExpression,
+		Actions:          append([]client.AutomationRuleAction(nil), def.Actions...),
+	}
+	stored := map[string]client.AutomationRuleAction{}
+	if current != nil {
+		for _, action := range current.Actions {
+			stored[action.ID] = action
+		}
+	}
+	for i := range rule.Actions {
+		action := &rule.Actions[i]
+		var previous *client.AutomationRuleAction
+		if current != nil && action.ID != "" {
+			found, ok := stored[action.ID]
+			if !ok {
+				return client.AutomationRule{}, fmt.Sprintf("actions[%d].id %q is not an action of this rule", i, action.ID)
+			}
+			previous = &found
+		}
+		s.stampAutomationAction(action, previous)
+	}
+	return rule, ""
+}
+
+func (s *Server) stampAutomationAction(action *client.AutomationRuleAction, stored *client.AutomationRuleAction) {
+	if action.ID == "" {
+		action.ID = s.nextUUID()
+	}
+	if action.Enabled == nil {
+		enabled := true
+		if stored != nil && stored.Enabled != nil {
+			enabled = *stored.Enabled
+		}
+		action.Enabled = &enabled
+	}
+	if action.TemplateID != "" && action.TemplateName == "" {
+		action.TemplateName = "Alert template"
+	}
+}
+
+func validateAutomationRuleDefinition(def client.AutomationRuleDefinition) string {
+	switch {
+	case strings.TrimSpace(def.Name) == "":
+		return "name must not be empty"
+	case strings.TrimSpace(def.TriggerEventType) == "":
+		return "triggerEventType must not be empty"
+	case len(def.Actions) == 0:
+		return "at least one action is required"
+	}
+	for i := range def.Actions {
+		if msg := validateAutomationAction(i, def.Actions[i]); msg != "" {
+			return msg
+		}
+	}
+	return ""
+}
+
+func validateAutomationAction(index int, action client.AutomationRuleAction) string {
+	switch action.ActionType {
+	case client.AutomationActionWebhook:
+		if strings.TrimSpace(action.WebhookID) == "" {
+			return fmt.Sprintf("actions[%d] webhookId is required", index)
+		}
+	case client.AutomationActionTicket:
+		if strings.TrimSpace(action.DataSourceID) == "" || strings.TrimSpace(action.InstanceID) == "" {
+			return fmt.Sprintf("actions[%d] dataSourceId and instanceId are required", index)
+		}
+	case client.AutomationActionMessage:
+		if msg := validateMessageAction(index, action); msg != "" {
+			return msg
+		}
+	default:
+		return fmt.Sprintf("actions[%d] actionType must be WEBHOOK, TICKET or MESSAGE", index)
+	}
+	return ""
+}
+
+func validateMessageAction(index int, action client.AutomationRuleAction) string {
+	switch {
+	case strings.TrimSpace(action.DataSourceID) == "":
+		return fmt.Sprintf("actions[%d] dataSourceId is required", index)
+	case len(action.Recipients) == 0:
+		return fmt.Sprintf("actions[%d] recipients are required", index)
+	case configString(action.Config, "message") == "":
+		return fmt.Sprintf("actions[%d] config.message is required", index)
+	case action.DataSourceID == client.DataSourceEmailNotifications && configString(action.Config, "subject") == "":
+		return fmt.Sprintf("actions[%d] config.subject is required", index)
+	default:
+		return ""
+	}
+}
+
+func configString(config map[string]any, key string) string {
+	value, _ := config[key].(string)
+	return strings.TrimSpace(value)
+}
+
+func automationTriggerLabel(eventType string) string {
+	if eventType == "RECO_EVENT_TYPE_NEW_POLICY_ALERT_CREATED" {
+		return "Alert Created"
+	}
+	if eventType == "" {
+		return ""
+	}
+	return eventType
+}
+
 func (s *Server) serveAPIKeys(w http.ResponseWriter, r *http.Request, rest string) {
 	switch {
 	case r.Method == http.MethodPost && rest == "create":
@@ -999,9 +1343,14 @@ func (s *Server) serveIntegrations(w http.ResponseWriter, r *http.Request, rest 
 	}
 }
 
-// filterOnly applies the optional `filters` query parameter and returns every match.
+// filterOnly applies the SCIM query parameter and returns every match.
+// ListRequest binds `filters`. `filter` is accepted only when `filters` is absent.
 func filterOnly[T any](w http.ResponseWriter, r *http.Request, items []T, field func(T, string) string) ([]T, bool) {
-	filter := r.URL.Query().Get("filters")
+	query := r.URL.Query()
+	filter := query.Get("filters")
+	if filter == "" {
+		filter = query.Get("filter")
+	}
 	if filter == "" {
 		return items, true
 	}

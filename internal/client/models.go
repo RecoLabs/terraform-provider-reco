@@ -368,3 +368,90 @@ type listComplianceFrameworksResponse struct {
 	ItemsPerPage         json.Number           `json:"itemsPerPage"`
 	ComplianceFrameworks []ComplianceFramework `json:"complianceFrameworks"`
 }
+
+const (
+	AutomationActionWebhook = "WEBHOOK"
+	AutomationActionTicket  = "TICKET"
+	AutomationActionMessage = "MESSAGE"
+
+	// DataSourceEmailNotifications is the MESSAGE destination that delivers email.
+	// Slack and Teams need an instance id; email does not.
+	DataSourceEmailNotifications = "DATA_SOURCE_ID_RECO_EMAIL_NOTIFICATIONS"
+)
+
+// AutomationRule is a row of GET /automation-rules/list.
+type AutomationRule struct {
+	ID               string                 `json:"id"`
+	Name             string                 `json:"name"`
+	Description      string                 `json:"description,omitempty"`
+	Enabled          bool                   `json:"enabled"`
+	TriggerEventType string                 `json:"triggerEventType"`
+	TriggerLabel     string                 `json:"triggerLabel,omitempty"`
+	FilterExpression string                 `json:"filterExpression,omitempty"`
+	Actions          []AutomationRuleAction `json:"actions"`
+	Version          int32                  `json:"version"`
+	Origin           string                 `json:"origin,omitempty"`
+	CreatedBy        string                 `json:"createdBy,omitempty"`
+	CreatedAt        *string                `json:"createdAt,omitempty"`
+	UpdatedBy        string                 `json:"updatedBy,omitempty"`
+	UpdatedAt        *string                `json:"updatedAt,omitempty"`
+	LastStatus       string                 `json:"lastStatus,omitempty"`
+	LastRunAt        *string                `json:"lastRunAt,omitempty"`
+	SuccessCount7d   int32                  `json:"successCount7d"`
+	FailureCount7d   int32                  `json:"failureCount7d"`
+	CreatedByID      string                 `json:"createdById,omitempty"`
+	UpdatedByID      string                 `json:"updatedById,omitempty"`
+}
+
+// AutomationRuleAction is one action of an automation rule, in run order.
+type AutomationRuleAction struct {
+	ID            string         `json:"id,omitempty"`
+	ActionType    string         `json:"actionType"`
+	DataSourceID  string         `json:"dataSourceId,omitempty"`
+	InstanceID    string         `json:"instanceId,omitempty"`
+	WebhookID     string         `json:"webhookId,omitempty"`
+	Config        map[string]any `json:"config,omitempty"`
+	Enabled       *bool          `json:"enabled,omitempty"`
+	Recipients    []string       `json:"recipients,omitempty"`
+	CCRecipients  []string       `json:"ccRecipients,omitempty"`
+	BCCRecipients []string       `json:"bccRecipients,omitempty"`
+	TemplateID    string         `json:"templateId,omitempty"`
+	TemplateName  string         `json:"templateName,omitempty"`
+}
+
+// AutomationRuleDefinition is the editable part of a rule. Enabled is not part of it:
+// the update endpoint keeps the current on/off state.
+type AutomationRuleDefinition struct {
+	Name             string                 `json:"name"`
+	Description      string                 `json:"description,omitempty"`
+	TriggerEventType string                 `json:"triggerEventType"`
+	FilterExpression string                 `json:"filterExpression,omitempty"`
+	Actions          []AutomationRuleAction `json:"actions"`
+}
+
+type CreateAutomationRuleRequest struct {
+	Definition AutomationRuleDefinition `json:"definition"`
+	Enabled    bool                     `json:"enabled"`
+}
+
+// AutomationRuleResponse is the body of create, update and set-state.
+type AutomationRuleResponse struct {
+	AutomationRule AutomationRule `json:"automationRule"`
+}
+
+type UpdateAutomationRuleRequest struct {
+	ID         string                   `json:"id"`
+	Definition AutomationRuleDefinition `json:"definition"`
+	Version    int32                    `json:"version,omitempty"`
+}
+
+type SetAutomationRuleStateRequest struct {
+	ID      string `json:"id"`
+	Enabled bool   `json:"enabled"`
+}
+
+type listAutomationRulesResponse struct {
+	TotalResults    json.Number      `json:"totalResults"`
+	ItemsPerPage    json.Number      `json:"itemsPerPage"`
+	AutomationRules []AutomationRule `json:"automationRules"`
+}

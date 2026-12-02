@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -28,9 +29,10 @@ const (
 	// to at least 63s, enough to ride out a per-minute rate-limit window.
 	MaxAttempts = 7
 
-	// defaultRetryBudget caps the wall-clock time one request may spend, retries included, so a
-	// throttled `terraform plan` fails in a couple of minutes instead of appearing to hang.
-	defaultRetryBudget = 2 * time.Minute
+	// defaultRetryBudget caps the wall-clock time one request may spend, retries included.
+	// Five minutes is long enough to wait out a Retry-After of maxRetryAfter more than once,
+	// which is what a key needs after a burst of 429s, and short enough that a plan still ends.
+	defaultRetryBudget = 5 * time.Minute
 
 	maxBackoff    = 32 * time.Second
 	maxRetryAfter = 2 * time.Minute
@@ -39,10 +41,15 @@ const (
 	// The Reco API limits each API key to 20 writes (create, update, delete) and 200 requests in total
 	// per minute, and every rejected request counts as a strike: 5 strikes lock the key out for a
 	// minute, 10 for five minutes and 20 for half an hour. Staying under the limits is far cheaper than
-	// retrying after a 429. 3.2s is 18.75 writes a minute and 400ms is 150 reads a minute, which leaves
-	// room for both together under the 200 a minute cap.
-	DefaultWriteInterval = 3200 * time.Millisecond
-	DefaultReadInterval  = 400 * time.Millisecond
+	// retrying after a 429. 4s is 15 writes a minute and 600ms is 100 reads a minute, which leaves
+	// room for the provider, a sweeper, and a destroy check to share one key.
+	DefaultWriteInterval = 4 * time.Second
+	DefaultReadInterval  = 600 * time.Millisecond
+
+	// automationRuleVisibilityWait is how long a read waits for a rule that was just written.
+	// Create stores the rule in Postgres; the list reads ClickHouse, which can lag. 20s sits in
+	// the 15-30s window that covers that lag without holding the acceptance suite for a minute.
+	automationRuleVisibilityWait = 20 * time.Second
 )
 
 type Client struct {
@@ -55,6 +62,14 @@ type Client struct {
 	readPacer   *pacer
 	writePacer  *pacer
 }
+
+// defaultReadPacer and defaultWritePacer are shared by every client of the real API in this
+// process. Separate clients (the provider, sweepers, destroy checks) otherwise each send
+// their first request immediately and trip the rate limit together.
+var (
+	defaultReadPacer  = &pacer{interval: DefaultReadInterval}
+	defaultWritePacer = &pacer{interval: DefaultWriteInterval}
+)
 
 // Option customizes a Client created by New.
 type Option func(*Client)
@@ -73,12 +88,23 @@ func WithRetryBudget(d time.Duration) Option {
 
 // WithRequestPacing spaces requests at least readInterval (GET) and writeInterval (everything else)
 // apart, across all goroutines sharing the client, so the client stays under the API's rate limits
-// instead of being throttled. A zero interval disables pacing for that kind of request.
+// instead of being throttled. The default intervals use the process-wide pacers, so every client
+// of the real API in this process shares one rate limit. Any other interval gets its own pacer.
+// A zero interval disables pacing for that kind of request.
 func WithRequestPacing(readInterval, writeInterval time.Duration) Option {
 	return func(c *Client) {
-		c.readPacer = &pacer{interval: readInterval}
-		c.writePacer = &pacer{interval: writeInterval}
+		c.readPacer = pacerWithInterval(defaultReadPacer, readInterval, DefaultReadInterval)
+		c.writePacer = pacerWithInterval(defaultWritePacer, writeInterval, DefaultWriteInterval)
 	}
+}
+
+// pacerWithInterval returns the process-wide pacer when interval is the standard one.
+// A client that asks for a different interval must not move the shared schedule.
+func pacerWithInterval(shared *pacer, interval, standard time.Duration) *pacer {
+	if interval == standard {
+		return shared
+	}
+	return &pacer{interval: interval}
 }
 
 // pacer hands out request slots a fixed interval apart.
@@ -184,10 +210,31 @@ func New(baseURL, apiKey, version string, opts ...Option) *Client {
 		backoff:     defaultBackoff,
 		retryBudget: defaultRetryBudget,
 	}
+	// Pace every client that talks to the real API, including sweepers and acceptance
+	// destroy checks. Those call New directly; without pacing they burst past the
+	// per-key limit and the whole suite starts receiving 429s. Options can still
+	// replace the pacers. Loopback fakes are not limited.
+	if !loopbackBaseURL(baseURL) {
+		c.readPacer = defaultReadPacer
+		c.writePacer = defaultWritePacer
+	}
 	for _, opt := range opts {
 		opt(c)
 	}
 	return c
+}
+
+func loopbackBaseURL(baseURL string) bool {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 type userAgentTransport struct {
@@ -212,12 +259,16 @@ func (c *Client) apiURL(path string) string {
 
 // waitToRetry sleeps before retry number attempt, using the server's Retry-After hint when there is
 // one. It fails instead of sleeping when the wait would end past the retry deadline.
+// A hint within maxRetryAfter is waited when the configured budget is at least that long, even if
+// earlier attempts already used part of the budget. A shorter budget still fails immediately.
 func (c *Client) waitToRetry(ctx context.Context, attempt int, serverHint time.Duration, deadline time.Time, lastErr error) error {
 	wait, source := c.backoff(attempt), "backoff"
 	if serverHint > 0 {
 		wait, source = serverHint, "retry-after"
 	}
-	if time.Now().Add(wait).After(deadline) {
+	pastDeadline := time.Now().Add(wait).After(deadline)
+	honorHint := serverHint > 0 && serverHint <= maxRetryAfter && c.retryBudget >= serverHint
+	if pastDeadline && !honorHint {
 		note := ""
 		if serverHint > 0 {
 			note = fmt.Sprintf("; the server asked to wait %s, which exceeds it", serverHint)
@@ -646,6 +697,205 @@ func (c *Client) SetThreatDetectionExclusionState(ctx context.Context, req SetTh
 
 func (c *Client) DeleteThreatDetectionExclusion(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/exclusions/"+url.PathEscape(id), nil, nil)
+}
+
+func (c *Client) CreateAutomationRule(ctx context.Context, req *CreateAutomationRuleRequest) (*AutomationRule, error) {
+	var resp AutomationRuleResponse
+	if err := c.do(ctx, http.MethodPost, "/automation-rules/create", req, &resp); err != nil {
+		return nil, err
+	}
+	if resp.AutomationRule.ID == "" {
+		return nil, errors.New("create automation rule returned no id")
+	}
+	return &resp.AutomationRule, nil
+}
+
+func (c *Client) GetAutomationRuleByID(ctx context.Context, id string) (*AutomationRule, error) {
+	return c.readAutomationRule(ctx, id, automationRuleRead{})
+}
+
+// AwaitAutomationRuleVersion reads until the listed rule is at least minVersion.
+// The list can return the pre-write row, which is not a 404, while ClickHouse lags
+// the Postgres update. That row's version is older than the write we just made.
+func (c *Client) AwaitAutomationRuleVersion(ctx context.Context, id string, minVersion int32) (*AutomationRule, error) {
+	return c.readAutomationRule(ctx, id, automationRuleRead{minVersion: minVersion})
+}
+
+// AwaitAutomationRuleDeleted returns when the list no longer contains id.
+// Delete removes the Postgres row immediately; ClickHouse keeps serving it until the lag catches up.
+func (c *Client) AwaitAutomationRuleDeleted(ctx context.Context, id string) error {
+	_, err := c.readAutomationRule(ctx, id, automationRuleRead{untilGone: true})
+	return err
+}
+
+// AwaitNoAutomationRuleNamed is the destroy check's view of the same lag: the
+// rule keeps its name in the list for a short time after delete.
+func (c *Client) AwaitNoAutomationRuleNamed(ctx context.Context, name string) error {
+	deadline := time.Now().Add(automationRuleVisibilityWait)
+	var attempt int
+	for {
+		rules, err := c.automationRulesByFilter(ctx, "name eq "+scimQuote(name))
+		if err != nil {
+			return err
+		}
+		if len(rules) == 0 {
+			return nil
+		}
+		wait := c.automationRuleNotFoundWait(attempt, deadline)
+		if wait <= 0 {
+			return fmt.Errorf("automation rule %q still exists after destroy", name)
+		}
+		attempt++
+		if err := c.sleepAutomationRuleRetry(ctx, wait); err != nil {
+			return err
+		}
+	}
+}
+
+type automationRuleRead struct {
+	minVersion int32
+	untilGone  bool
+}
+
+func (c *Client) readAutomationRule(ctx context.Context, id string, want automationRuleRead) (*AutomationRule, error) {
+	deadline := time.Now().Add(automationRuleVisibilityWait)
+	var attempt int
+	var last *AutomationRule
+	var lastErr error
+	for {
+		rule, err := c.fetchAutomationRuleByID(ctx, id)
+		if err != nil && !IsNotFound(err) {
+			return nil, err
+		}
+		if automationRuleReadSettled(rule, err, want) {
+			if want.untilGone {
+				return nil, nil
+			}
+			return rule, nil
+		}
+		last, lastErr = rule, err
+		wait := c.automationRuleNotFoundWait(attempt, deadline)
+		if wait <= 0 {
+			return nil, automationRuleReadTimeout(id, last, lastErr, want)
+		}
+		attempt++
+		if err := c.sleepAutomationRuleRetry(ctx, wait); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func automationRuleReadSettled(rule *AutomationRule, err error, want automationRuleRead) bool {
+	if want.untilGone {
+		return IsNotFound(err)
+	}
+	if err != nil || rule == nil {
+		return false
+	}
+	return want.minVersion <= 0 || rule.Version >= want.minVersion
+}
+
+func automationRuleReadTimeout(id string, rule *AutomationRule, err error, want automationRuleRead) error {
+	if want.untilGone {
+		return fmt.Errorf("automation rule %q still exists after destroy", id)
+	}
+	if rule != nil && want.minVersion > 0 && rule.Version < want.minVersion {
+		return fmt.Errorf("automation rule %q is still at version %d, want at least %d", id, rule.Version, want.minVersion)
+	}
+	if err != nil {
+		return err
+	}
+	return &NotFoundError{Message: fmt.Sprintf("automation rule with id %q not found", id)}
+}
+
+func (c *Client) sleepAutomationRuleRetry(ctx context.Context, wait time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(wait):
+		return nil
+	}
+}
+
+func (c *Client) fetchAutomationRuleByID(ctx context.Context, id string) (*AutomationRule, error) {
+	params := url.Values{}
+	// ListRequest.filters is field 5. Connect binds the query parameter `filters`
+	// and ignores `filter`, so the singular name returns every rule and the id
+	// lookup looks empty.
+	params.Set("filters", "id eq "+scimQuote(id))
+	var resp listAutomationRulesResponse
+	if err := c.do(ctx, http.MethodGet, "/automation-rules/list?"+params.Encode(), nil, &resp); err != nil {
+		return nil, err
+	}
+	if len(resp.AutomationRules) == 0 {
+		return nil, &NotFoundError{Message: fmt.Sprintf("automation rule with id %q not found", id)}
+	}
+	return &resp.AutomationRules[0], nil
+}
+
+func (c *Client) automationRulesByFilter(ctx context.Context, filter string) ([]AutomationRule, error) {
+	params := url.Values{}
+	params.Set("filters", filter)
+	var resp listAutomationRulesResponse
+	if err := c.do(ctx, http.MethodGet, "/automation-rules/list?"+params.Encode(), nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.AutomationRules, nil
+}
+
+// automationRuleNotFoundWait is the delay before another list. A zero backoff,
+// which the unit tests install, returns immediately so a real miss does not spin.
+// The wait never runs past the visibility budget.
+func (c *Client) automationRuleNotFoundWait(attempt int, deadline time.Time) time.Duration {
+	if c.backoff == nil {
+		return 0
+	}
+	wait := c.backoff(attempt + 1)
+	remaining := time.Until(deadline)
+	if wait <= 0 || remaining <= 0 {
+		return 0
+	}
+	return min(wait, remaining)
+}
+
+func (c *Client) UpdateAutomationRule(ctx context.Context, req *UpdateAutomationRuleRequest) (*AutomationRule, error) {
+	var resp AutomationRuleResponse
+	if err := c.do(ctx, http.MethodPut, "/automation-rules/update", req, &resp); err != nil {
+		return nil, err
+	}
+	if resp.AutomationRule.ID == "" {
+		return nil, errors.New("update automation rule returned no id")
+	}
+	return &resp.AutomationRule, nil
+}
+
+func (c *Client) SetAutomationRuleState(ctx context.Context, req SetAutomationRuleStateRequest) (*AutomationRule, error) {
+	var resp AutomationRuleResponse
+	if err := c.do(ctx, http.MethodPut, "/automation-rules/"+url.PathEscape(req.ID)+"/state", req, &resp); err != nil {
+		return nil, err
+	}
+	if resp.AutomationRule.ID == "" {
+		return nil, errors.New("set automation rule state returned no id")
+	}
+	return &resp.AutomationRule, nil
+}
+
+func (c *Client) DeleteAutomationRule(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/automation-rules/"+url.PathEscape(id), nil, nil)
+}
+
+func (c *Client) ListAllAutomationRules(ctx context.Context) ([]AutomationRule, error) {
+	return paginateList[AutomationRule](ctx, c, "/automation-rules/list", func(r json.RawMessage) ([]AutomationRule, int64, error) {
+		var resp listAutomationRulesResponse
+		if err := json.Unmarshal(r, &resp); err != nil {
+			return nil, 0, err
+		}
+		total, err := resp.TotalResults.Int64()
+		if err != nil {
+			return nil, 0, fmt.Errorf("parse totalResults %q: %w", resp.TotalResults, err)
+		}
+		return resp.AutomationRules, total, nil
+	})
 }
 
 func (c *Client) ListAllExclusions(ctx context.Context) ([]ThreatDetectionExclusion, error) {
