@@ -164,6 +164,7 @@ func (p *recoProvider) DataSources(_ context.Context) []func() datasource.DataSo
 		datasources.NewIntegrationsDataSource,
 		datasources.NewUsersDataSource,
 		datasources.NewPostureChecksDataSource,
+		datasources.NewComplianceFrameworksDataSource,
 		datasources.NewApiKeysDataSource,
 	}
 }

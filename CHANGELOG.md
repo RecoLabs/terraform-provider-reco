@@ -17,6 +17,7 @@ FEATURES:
 * **New Data Source:** `reco_posture_checks`
 * **New Data Source:** `reco_integrations`
 * **New Data Source:** `reco_threat_detection_exclusions`
+* **New Data Source:** `reco_compliance_frameworks`
 * `reco_posture_check` reads the full definition from Reco, so changes made outside Terraform are detected and import fills every attribute. It also supports `entities`, `affected_entities_preset_id` and `affected_entities_columns`.
 
 ENHANCEMENTS:

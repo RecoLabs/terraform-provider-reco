@@ -105,6 +105,7 @@ func dataSourceCases() []dataSourceCase {
 			},
 		},
 		threatDetectionExclusionsCase(),
+		complianceFrameworksCase(),
 		{
 			typeName: "reco_integrations", listAttr: "integrations", listPath: "/integrations/list", errorTitle: "Error listing integrations", paginated: true,
 			seed: func(srv *fakereco.Server, n int) {
@@ -152,6 +153,26 @@ func threatDetectionExclusionsCase() dataSourceCase {
 			"state": "VIOLATION_EXCLUSION_STATE_ON_TEMPORARY", "valid_until": "2026-12-31T00:00:00Z",
 			"policy_id": "policy-1", "policy_name": "Admin role granted", "apps.0": "GSUITE",
 			"created_by": "admin@example.com", "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+		},
+	}
+}
+
+// fakereco starts with one built-in framework, so seeded rows begin at index 1.
+func complianceFrameworksCase() dataSourceCase {
+	return dataSourceCase{
+		typeName: "reco_compliance_frameworks", listAttr: "compliance_frameworks", listPath: "/compliance-frameworks/list",
+		errorTitle: "Error listing compliance frameworks", baseCount: 1, firstIndex: 1, paginated: true,
+		seed: func(srv *fakereco.Server, n int) {
+			for i := range n {
+				srv.SeedComplianceFramework(client.ComplianceFramework{
+					Title: fmt.Sprintf("framework-%d", i), Description: "a framework", Version: "2026.1", Type: "internal", IsActive: true,
+				}, []client.ComplianceControl{{ControlID: "AC-1", Title: "Access"}})
+			}
+		},
+		firstItem: map[string]string{
+			"id": "00000000-0000-4000-8000-000000000001", "title": "framework-0", "description": "a framework",
+			"version": "2026.1", "type": "internal", "is_custom": "true", "is_active": "true", "controls.#": "0",
+			"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
 		},
 	}
 }
@@ -216,6 +237,17 @@ func TestDataSources_apiErrorIsReported(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestComplianceFrameworks_emptyWhenTenantHasNone(t *testing.T) {
+	srv := fakereco.New(t)
+	if !srv.DeleteComplianceFramework(fakereco.BuiltInFrameworkID) {
+		t.Fatal("built-in framework was not removed")
+	}
+	unitTest(t, resource.TestStep{
+		Config: srv.ProviderConfig() + "\ndata \"reco_compliance_frameworks\" \"all\" {}\n",
+		Check:  resource.TestCheckResourceAttr("data.reco_compliance_frameworks.all", "compliance_frameworks.#", "0"),
+	})
 }
 
 func TestDataSources_seeCreatedResourcesImmediately(t *testing.T) {

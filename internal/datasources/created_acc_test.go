@@ -98,6 +98,16 @@ resource "reco_user" "test" {
 			},
 		},
 		{
+			name: "compliance_frameworks", dep: "reco_compliance_framework.test", dsType: "reco_compliance_frameworks",
+			listAttr: "compliance_frameworks", nameAttr: "title",
+			ident: func(s string) string { return acctestutil.Prefix + "ds-framework-" + s },
+			object: func(title string) string {
+				return fmt.Sprintf(`resource "reco_compliance_framework" "test" {
+  title = %q
+}`, title)
+			},
+		},
+		{
 			name: "policies", dep: "reco_threat_detection_policy.test", dsType: "reco_policies", listAttr: "policies", nameAttr: "name",
 			ident: func(s string) string { return acctestutil.Prefix + "ds-policy-" + s },
 			object: func(title string) string {
