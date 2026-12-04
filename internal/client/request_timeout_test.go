@@ -3,6 +3,7 @@ package client_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -29,27 +30,46 @@ func newSlowServer(t *testing.T, delay time.Duration) (string, *atomic.Int32) {
 	return srv.URL, &calls
 }
 
-func TestUpsertComplianceFrameworkGetsSlowRequestTimeout(t *testing.T) {
+func TestLongReadSucceedsOnOneAttempt(t *testing.T) {
 	url, calls := newSlowServer(t, 200*time.Millisecond)
 	c := client.New(url, "test-key", "test",
 		client.WithRetryBackoff(noBackoff),
-		client.WithRequestTimeout(50*time.Millisecond),
-		client.WithSlowRequestTimeout(5*time.Second))
+		client.WithReadTimeout(5*time.Second),
+		client.WithWriteTimeout(50*time.Millisecond))
 
-	err := c.UpsertComplianceFramework(context.Background(), &client.UpsertComplianceFrameworkRequest{})
+	_, err := c.ListAllComplianceFrameworks(context.Background())
 	if err != nil {
-		t.Fatalf("upsert slower than the ordinary timeout but within the slow one failed: %v", err)
+		t.Fatalf("read slower than a short write deadline but within the read deadline failed: %v", err)
 	}
 	if got := calls.Load(); got != 1 {
-		t.Errorf("upsert sent %d times, want 1", got)
+		t.Errorf("read sent %d times, want 1", got)
 	}
 }
 
-func TestUpsertComplianceFrameworkNotRetriedAfterTimeout(t *testing.T) {
+func TestComplexWriteSucceedsOnOneAttempt(t *testing.T) {
+	url, calls := newSlowServer(t, 200*time.Millisecond)
+	c := client.New(url, "test-key", "test",
+		client.WithRetryBackoff(noBackoff),
+		client.WithReadTimeout(50*time.Millisecond),
+		client.WithWriteTimeout(5*time.Second))
+
+	err := c.UpsertComplianceFramework(context.Background(), &client.UpsertComplianceFrameworkRequest{})
+	if err != nil {
+		t.Fatalf("write slower than the read deadline but within the write deadline failed: %v", err)
+	}
+	if err := c.CreateRole(context.Background(), &client.RecoCustomRole{Name: "slow"}); err != nil {
+		t.Fatalf("create slower than the read deadline but within the write deadline failed: %v", err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Errorf("writes sent %d times, want 2 (one each, no retry)", got)
+	}
+}
+
+func TestWriteTimeoutIsNotRetried(t *testing.T) {
 	url, calls := newSlowServer(t, time.Second)
 	c := client.New(url, "test-key", "test",
 		client.WithRetryBackoff(noBackoff),
-		client.WithSlowRequestTimeout(100*time.Millisecond))
+		client.WithWriteTimeout(100*time.Millisecond))
 
 	err := c.UpsertComplianceFramework(context.Background(), &client.UpsertComplianceFrameworkRequest{})
 	if !client.IsRequestTimeout(err) {
@@ -61,8 +81,12 @@ func TestUpsertComplianceFrameworkNotRetriedAfterTimeout(t *testing.T) {
 	if !strings.Contains(err.Error(), "PUT /compliance-frameworks/upsert") {
 		t.Errorf("error %q does not name the request", err)
 	}
-	if got := calls.Load(); got != 1 {
-		t.Errorf("upsert sent %d times after a timeout, want 1 (no retry)", got)
+	createErr := c.CreateRole(context.Background(), &client.RecoCustomRole{Name: "timed-out"})
+	if !client.IsRequestTimeout(createErr) {
+		t.Fatalf("create got %v, want a RequestTimeoutError", createErr)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Errorf("writes sent %d times after timeouts, want 2 (no retries)", got)
 	}
 }
 
@@ -86,12 +110,28 @@ func TestOrdinaryRequestStillTimesOutAndRetries(t *testing.T) {
 
 func TestCallerCancellationIsNotReportedAsTimeout(t *testing.T) {
 	url, _ := newSlowServer(t, time.Second)
-	c := client.New(url, "test-key", "test", client.WithSlowRequestTimeout(5*time.Second))
+	c := client.New(url, "test-key", "test", client.WithWriteTimeout(5*time.Second))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	err := c.UpsertComplianceFramework(ctx, &client.UpsertComplianceFrameworkRequest{})
 	if !errors.Is(err, context.DeadlineExceeded) || client.IsRequestTimeout(err) {
 		t.Fatalf("got %v, want the caller's context error", err)
+	}
+}
+
+func TestErrorDetailAddsRecoveryGuidance(t *testing.T) {
+	err := &client.RequestTimeoutError{Method: http.MethodPut, Path: "/roles/update", Timeout: 5 * time.Minute}
+	untaint := client.ErrorDetail(err, client.TimeoutUntaint, "role-1")
+	if !strings.Contains(untaint, "terraform untaint") || !strings.Contains(untaint, "role-1") {
+		t.Errorf("untaint detail = %q", untaint)
+	}
+	update := client.ErrorDetail(err, client.TimeoutUpdate, "")
+	if !strings.Contains(update, "apply again") {
+		t.Errorf("update detail = %q", update)
+	}
+	plain := fmt.Errorf("HTTP 400")
+	if got := client.ErrorDetail(plain, client.TimeoutUpdate, ""); got != plain.Error() {
+		t.Errorf("non-timeout detail = %q", got)
 	}
 }

@@ -320,7 +320,7 @@ func (r *complianceFrameworkResource) Create(ctx context.Context, req resource.C
 		IsActive:    plan.IsActive.ValueBool(),
 	})
 	if err != nil {
-		resp.Diagnostics.AddError("Error creating compliance framework", err.Error())
+		resp.Diagnostics.AddError("Error creating compliance framework", client.ErrorDetail(err, client.TimeoutCreate, ""))
 		return
 	}
 	// Keep the ID in state from here on, so a failure below leaves a tainted
@@ -417,7 +417,7 @@ func (r *complianceFrameworkResource) Delete(ctx context.Context, req resource.D
 	}
 
 	if err := r.client.DeleteComplianceFramework(ctx, state.ID.ValueString()); err != nil && !client.IsNotFound(err) {
-		resp.Diagnostics.AddError("Error deleting compliance framework", err.Error())
+		resp.Diagnostics.AddError("Error deleting compliance framework", client.ErrorDetail(err, client.TimeoutDelete, ""))
 	}
 }
 

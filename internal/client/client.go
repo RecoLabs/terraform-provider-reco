@@ -22,14 +22,10 @@ import (
 )
 
 const (
-	// defaultTimeout bounds one attempt of a request: sending it, waiting for the response and reading it.
-	defaultTimeout = 30 * time.Second
-
-	// defaultSlowRequestTimeout bounds one attempt of a request the API is known to answer slowly. A
-	// compliance framework upsert recomputes the framework's control and posture check mappings before it
-	// responds: on a production tenant, 45 controls mapped to about 200 posture checks took longer than
-	// defaultTimeout, so every attempt timed out although the server applied the request.
-	defaultSlowRequestTimeout = 5 * time.Minute
+	// defaultAttemptTimeout bounds one attempt of every read and every write. A large list and a
+	// complex write (a compliance framework upsert of about 45 controls and 200 posture checks) both
+	// outlast a 30s deadline. Five minutes lets that attempt finish instead of sending it again.
+	defaultAttemptTimeout = 5 * time.Minute
 
 	// MaxAttempts is how many times a request is tried before giving up on a retryable failure
 	// (429, or 5xx for requests that are safe to repeat). With the default backoff the waits add up
@@ -65,8 +61,8 @@ type Client struct {
 	httpClient *http.Client
 	backoff    func(attempt int) time.Duration
 
-	timeout            time.Duration // per attempt, for ordinary requests
-	slowRequestTimeout time.Duration // per attempt, for requests the API answers slowly (doSlow)
+	readTimeout  time.Duration // per attempt, for reads (GET)
+	writeTimeout time.Duration // per attempt, for writes and other methods that can change Reco
 
 	retryBudget time.Duration
 	readPacer   *pacer
@@ -90,16 +86,30 @@ func WithRetryBackoff(fn func(attempt int) time.Duration) Option {
 	return func(c *Client) { c.backoff = fn }
 }
 
-// WithRequestTimeout overrides how long one attempt of an ordinary request may take. Tests use it
-// to exercise timeouts without waiting for the default.
+// WithRequestTimeout overrides how long one attempt of every read and every write may take.
+// Tests use it to exercise timeouts without waiting for the default.
 func WithRequestTimeout(d time.Duration) Option {
-	return func(c *Client) { c.timeout = d }
+	return func(c *Client) {
+		c.readTimeout = d
+		c.writeTimeout = d
+	}
 }
 
-// WithSlowRequestTimeout overrides how long one attempt of a request the API answers slowly may
-// take, such as a compliance framework upsert.
+// WithReadTimeout overrides how long one attempt of a read (GET) may take.
+func WithReadTimeout(d time.Duration) Option {
+	return func(c *Client) { c.readTimeout = d }
+}
+
+// WithWriteTimeout overrides how long one attempt of a write may take. A write that reaches this
+// deadline is not retried: Reco may already be applying it.
+func WithWriteTimeout(d time.Duration) Option {
+	return func(c *Client) { c.writeTimeout = d }
+}
+
+// WithSlowRequestTimeout overrides the per-attempt deadline for writes. It is the write half of
+// WithRequestTimeout, kept so callers can lengthen complex writes without shortening reads.
 func WithSlowRequestTimeout(d time.Duration) Option {
-	return func(c *Client) { c.slowRequestTimeout = d }
+	return WithWriteTimeout(d)
 }
 
 // WithRetryBudget overrides the total wall-clock time a single request may spend, retries included.
@@ -225,15 +235,15 @@ func New(baseURL, apiKey, version string, opts ...Option) *Client {
 	}
 	c := &Client{
 		baseURL: baseURL,
-		// No client-wide Timeout: each attempt gets its own deadline in send, so that slow requests
-		// can be given longer than ordinary ones.
+		// No client-wide Timeout: each attempt gets its own deadline in attempt, so reads and writes
+		// can wait longer than one shared client timeout.
 		httpClient: &http.Client{
 			Transport: transport,
 		},
-		backoff:            defaultBackoff,
-		retryBudget:        defaultRetryBudget,
-		timeout:            defaultTimeout,
-		slowRequestTimeout: defaultSlowRequestTimeout,
+		backoff:      defaultBackoff,
+		retryBudget:  defaultRetryBudget,
+		readTimeout:  defaultAttemptTimeout,
+		writeTimeout: defaultAttemptTimeout,
 	}
 	// Pace every client that talks to the real API, including sweepers and acceptance
 	// destroy checks. Those call New directly; without pacing they burst past the
@@ -317,14 +327,13 @@ func (c *Client) waitToRetry(ctx context.Context, attempt int, serverHint time.D
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
-	return c.send(ctx, sendOptions{timeout: c.timeout, retryTimeouts: true}, method, path, body, out)
-}
-
-// doSlow sends a request the API is known to answer slowly. Each attempt may take
-// slowRequestTimeout, and an attempt that times out is not retried: the server may still be
-// applying the request, and sending it again only queues the same work behind it.
-func (c *Client) doSlow(ctx context.Context, method, path string, body, out any) error {
-	return c.send(ctx, sendOptions{timeout: c.slowRequestTimeout, retryTimeouts: false}, method, path, body, out)
+	// Reads can be repeated. A write that gets no response may already be applied, so its timeout
+	// is not retried: sending it again only queues the same work behind the attempt still running.
+	opts := sendOptions{timeout: c.writeTimeout, retryTimeouts: false}
+	if method == http.MethodGet || method == http.MethodHead {
+		opts = sendOptions{timeout: c.readTimeout, retryTimeouts: true}
+	}
+	return c.send(ctx, opts, method, path, body, out)
 }
 
 type sendOptions struct {
@@ -349,6 +358,47 @@ func (e *RequestTimeoutError) Error() string {
 func IsRequestTimeout(err error) bool {
 	_, ok := errors.AsType[*RequestTimeoutError](err)
 	return ok
+}
+
+// TimeoutRecovery selects the Terraform recovery steps appended to a timed-out write.
+type TimeoutRecovery int
+
+const (
+	// TimeoutCreate is a create that failed before an ID was stored.
+	TimeoutCreate TimeoutRecovery = iota
+	// TimeoutUntaint is a create that already stored an ID, so Terraform will taint the resource.
+	TimeoutUntaint
+	// TimeoutUpdate is an update. State still holds the previous values.
+	TimeoutUpdate
+	// TimeoutDelete is a delete that may already have removed the resource.
+	TimeoutDelete
+)
+
+// ErrorDetail returns err's text. A RequestTimeoutError also explains how to recover in Terraform.
+// id is the resource ID already stored in state; it is used for TimeoutUntaint.
+func ErrorDetail(err error, recovery TimeoutRecovery, id string) string {
+	if err == nil {
+		return ""
+	}
+	if !IsRequestTimeout(err) {
+		return err.Error()
+	}
+	switch recovery {
+	case TimeoutUntaint:
+		return err.Error() + fmt.Sprintf("\n\nThe resource was created (ID %s), but whether Reco saved the rest of this "+
+			"change is unknown. Terraform marks it tainted, so the next apply would delete it and create it again. "+
+			"To keep it instead, run `terraform untaint` on this resource and apply again.", id)
+	case TimeoutDelete:
+		return err.Error() + "\n\nWhether Reco deleted the resource is unknown. Apply again to retry the delete."
+	case TimeoutCreate:
+		return err.Error() + "\n\nWhether Reco created the resource is unknown. Check Reco before applying again, " +
+			"so a second apply does not create a duplicate."
+	case TimeoutUpdate:
+		return err.Error() + "\n\nWhether Reco saved this change is unknown. State keeps the previous values, " +
+			"so the next plan shows the change again; apply again to send it again."
+	default:
+		return err.Error()
+	}
 }
 
 func (c *Client) send(ctx context.Context, opts sendOptions, method, path string, body, out any) error {
@@ -681,7 +731,7 @@ func (c *Client) UpsertComplianceFramework(ctx context.Context, req *UpsertCompl
 	if req.Controls == nil {
 		req.Controls = []ComplianceControl{}
 	}
-	return c.doSlow(ctx, http.MethodPut, "/compliance-frameworks/upsert", req, nil)
+	return c.do(ctx, http.MethodPut, "/compliance-frameworks/upsert", req, nil)
 }
 
 func (c *Client) ListAllComplianceFrameworks(ctx context.Context) ([]ComplianceFramework, error) {

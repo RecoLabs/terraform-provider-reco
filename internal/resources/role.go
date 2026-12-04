@@ -114,7 +114,7 @@ func (r *roleResource) Create(ctx context.Context, req resource.CreateRequest, r
 	}
 
 	if err := r.client.CreateRole(ctx, modelToRecoCustomRole(&plan)); err != nil {
-		resp.Diagnostics.AddError("Error creating role", err.Error())
+		resp.Diagnostics.AddError("Error creating role", client.ErrorDetail(err, client.TimeoutCreate, ""))
 		return
 	}
 
@@ -164,7 +164,7 @@ func (r *roleResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	}
 
 	if err := r.client.UpdateRole(ctx, modelToRecoCustomRole(&plan), state.Name.ValueString()); err != nil {
-		resp.Diagnostics.AddError("Error updating role", err.Error())
+		resp.Diagnostics.AddError("Error updating role", client.ErrorDetail(err, client.TimeoutUpdate, ""))
 		return
 	}
 
@@ -187,7 +187,7 @@ func (r *roleResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 
 	if err := r.client.DeleteRole(ctx, state.Name.ValueString()); err != nil {
 		if !client.IsNotFound(err) {
-			resp.Diagnostics.AddError("Error deleting role", err.Error())
+			resp.Diagnostics.AddError("Error deleting role", client.ErrorDetail(err, client.TimeoutDelete, ""))
 		}
 	}
 }

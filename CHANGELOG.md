@@ -28,4 +28,4 @@ ENHANCEMENTS:
 
 BUG FIXES:
 
-* `reco_compliance_framework` upserts wait up to five minutes for a response instead of timing out after 30 seconds and sending the same request again. A timeout is not retried, because Reco may already be saving the controls. On create, the error explains how to `terraform untaint` the framework and apply again; on update, state keeps the previous controls and applying again sends them.
+* Every read and every write waits up to five minutes for one attempt, instead of timing out after 30 seconds and sending the request again. A timed-out write is not retried, because Reco may already be applying it. The error explains how to recover: check Reco before creating again, `terraform untaint` and apply when Terraform has already stored an ID, or apply again for an update or delete.
