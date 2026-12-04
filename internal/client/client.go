@@ -22,7 +22,14 @@ import (
 )
 
 const (
+	// defaultTimeout bounds one attempt of a request: sending it, waiting for the response and reading it.
 	defaultTimeout = 30 * time.Second
+
+	// defaultSlowRequestTimeout bounds one attempt of a request the API is known to answer slowly. A
+	// compliance framework upsert recomputes the framework's control and posture check mappings before it
+	// responds: on a production tenant, 45 controls mapped to about 200 posture checks took longer than
+	// defaultTimeout, so every attempt timed out although the server applied the request.
+	defaultSlowRequestTimeout = 5 * time.Minute
 
 	// MaxAttempts is how many times a request is tried before giving up on a retryable failure
 	// (429, or 5xx for requests that are safe to repeat). With the default backoff the waits add up
@@ -58,6 +65,9 @@ type Client struct {
 	httpClient *http.Client
 	backoff    func(attempt int) time.Duration
 
+	timeout            time.Duration // per attempt, for ordinary requests
+	slowRequestTimeout time.Duration // per attempt, for requests the API answers slowly (doSlow)
+
 	retryBudget time.Duration
 	readPacer   *pacer
 	writePacer  *pacer
@@ -78,6 +88,18 @@ type Option func(*Client)
 // Tests use it to avoid sleeping between retries.
 func WithRetryBackoff(fn func(attempt int) time.Duration) Option {
 	return func(c *Client) { c.backoff = fn }
+}
+
+// WithRequestTimeout overrides how long one attempt of an ordinary request may take. Tests use it
+// to exercise timeouts without waiting for the default.
+func WithRequestTimeout(d time.Duration) Option {
+	return func(c *Client) { c.timeout = d }
+}
+
+// WithSlowRequestTimeout overrides how long one attempt of a request the API answers slowly may
+// take, such as a compliance framework upsert.
+func WithSlowRequestTimeout(d time.Duration) Option {
+	return func(c *Client) { c.slowRequestTimeout = d }
 }
 
 // WithRetryBudget overrides the total wall-clock time a single request may spend, retries included.
@@ -203,12 +225,15 @@ func New(baseURL, apiKey, version string, opts ...Option) *Client {
 	}
 	c := &Client{
 		baseURL: baseURL,
+		// No client-wide Timeout: each attempt gets its own deadline in send, so that slow requests
+		// can be given longer than ordinary ones.
 		httpClient: &http.Client{
-			Timeout:   defaultTimeout,
 			Transport: transport,
 		},
-		backoff:     defaultBackoff,
-		retryBudget: defaultRetryBudget,
+		backoff:            defaultBackoff,
+		retryBudget:        defaultRetryBudget,
+		timeout:            defaultTimeout,
+		slowRequestTimeout: defaultSlowRequestTimeout,
 	}
 	// Pace every client that talks to the real API, including sweepers and acceptance
 	// destroy checks. Those call New directly; without pacing they burst past the
@@ -292,6 +317,41 @@ func (c *Client) waitToRetry(ctx context.Context, attempt int, serverHint time.D
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	return c.send(ctx, sendOptions{timeout: c.timeout, retryTimeouts: true}, method, path, body, out)
+}
+
+// doSlow sends a request the API is known to answer slowly. Each attempt may take
+// slowRequestTimeout, and an attempt that times out is not retried: the server may still be
+// applying the request, and sending it again only queues the same work behind it.
+func (c *Client) doSlow(ctx context.Context, method, path string, body, out any) error {
+	return c.send(ctx, sendOptions{timeout: c.slowRequestTimeout, retryTimeouts: false}, method, path, body, out)
+}
+
+type sendOptions struct {
+	timeout       time.Duration // per attempt
+	retryTimeouts bool          // retry an attempt that hit timeout (when the method is safe to repeat)
+}
+
+// RequestTimeoutError reports a request that got no complete response within its per-attempt
+// timeout and was not retried. The server may still have applied it.
+type RequestTimeoutError struct {
+	Method  string
+	Path    string
+	Timeout time.Duration
+}
+
+func (e *RequestTimeoutError) Error() string {
+	return fmt.Sprintf("%s %s: no response from the Reco API within %s; the request was not retried, and Reco may still have applied it",
+		e.Method, e.Path, e.Timeout)
+}
+
+// IsRequestTimeout reports whether err is a RequestTimeoutError.
+func IsRequestTimeout(err error) bool {
+	_, ok := errors.AsType[*RequestTimeoutError](err)
+	return ok
+}
+
+func (c *Client) send(ctx context.Context, opts sendOptions, method, path string, body, out any) error {
 	var bodyBytes []byte
 	if body != nil {
 		var err error
@@ -318,17 +378,12 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 			deadline = time.Now().Add(c.retryBudget)
 		}
 
-		var reqBody io.Reader
-		if bodyBytes != nil {
-			reqBody = bytes.NewReader(bodyBytes)
-		}
-		req, err := http.NewRequestWithContext(ctx, method, c.apiURL(path), reqBody)
+		status, respHeader, respBody, err := c.attempt(ctx, opts.timeout, method, path, bodyBytes)
 		if err != nil {
-			return fmt.Errorf("create request: %w", err)
-		}
-
-		resp, err := c.httpClient.Do(req)
-		if err != nil {
+			timedOut := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
+			if timedOut && !opts.retryTimeouts {
+				return &RequestTimeoutError{Method: method, Path: path, Timeout: opts.timeout}
+			}
 			// POST is not idempotent; the server may already have applied the request.
 			if method == http.MethodPost {
 				return err
@@ -337,29 +392,19 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 			continue
 		}
 
-		respBody, err := io.ReadAll(http.MaxBytesReader(nil, resp.Body, 64<<20))
-		_ = resp.Body.Close()
-		if err != nil {
-			if method == http.MethodPost {
-				return fmt.Errorf("read response body: %w", err)
-			}
-			lastErr = fmt.Errorf("read response body: %w", err)
+		if status == http.StatusTooManyRequests ||
+			(status >= 500 && method != http.MethodPost) {
+			lastErr = fmt.Errorf("HTTP %d: %s", status, string(respBody))
+			serverHint = retryAfter(respHeader, time.Now())
 			continue
 		}
 
-		if resp.StatusCode == http.StatusTooManyRequests ||
-			(resp.StatusCode >= 500 && method != http.MethodPost) {
-			lastErr = fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody))
-			serverHint = retryAfter(resp.Header, time.Now())
-			continue
-		}
-
-		if resp.StatusCode == http.StatusNotFound {
+		if status == http.StatusNotFound {
 			return &NotFoundError{Message: fmt.Sprintf("HTTP 404: %s", string(respBody))}
 		}
 
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody))
+		if status < 200 || status >= 300 {
+			return fmt.Errorf("HTTP %d: %s", status, string(respBody))
 		}
 
 		if out != nil && len(respBody) > 0 {
@@ -370,6 +415,34 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		return nil
 	}
 	return fmt.Errorf("after %d attempts: %w", MaxAttempts, lastErr)
+}
+
+// attempt sends one request and reads the whole response within timeout.
+func (c *Client) attempt(
+	ctx context.Context, timeout time.Duration, method, path string, bodyBytes []byte,
+) (statusCode int, header http.Header, respBody []byte, err error) {
+	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	var reqBody io.Reader
+	if bodyBytes != nil {
+		reqBody = bytes.NewReader(bodyBytes)
+	}
+	req, err := http.NewRequestWithContext(attemptCtx, method, c.apiURL(path), reqBody)
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("create request: %w", err)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	respBody, err = io.ReadAll(http.MaxBytesReader(nil, resp.Body, 64<<20))
+	_ = resp.Body.Close()
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("read response body: %w", err)
+	}
+	return resp.StatusCode, resp.Header, respBody, nil
 }
 
 type NotFoundError struct {
@@ -608,7 +681,7 @@ func (c *Client) UpsertComplianceFramework(ctx context.Context, req *UpsertCompl
 	if req.Controls == nil {
 		req.Controls = []ComplianceControl{}
 	}
-	return c.do(ctx, http.MethodPut, "/compliance-frameworks/upsert", req, nil)
+	return c.doSlow(ctx, http.MethodPut, "/compliance-frameworks/upsert", req, nil)
 }
 
 func (c *Client) ListAllComplianceFrameworks(ctx context.Context) ([]ComplianceFramework, error) {

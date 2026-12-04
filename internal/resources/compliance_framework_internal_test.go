@@ -3,10 +3,13 @@ package resources
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -464,6 +467,13 @@ func TestComplianceFrameworkCreate_failedControlsAreNotSavedInState(t *testing.T
 	if !resp.Diagnostics.HasError() {
 		t.Fatal("expected the failed control upsert to be reported")
 	}
+	detail := strings.Join(errorDetails(resp.Diagnostics), "\n")
+	if !strings.Contains(detail, "injected failure") {
+		t.Errorf("diagnostic = %q, want the API error", detail)
+	}
+	if strings.Contains(detail, "untaint") {
+		t.Errorf("a rejected upsert was described as a timeout: %s", detail)
+	}
 	var saved complianceFrameworkResourceModel
 	if diags := resp.State.Get(ctx, &saved); diags.HasError() {
 		t.Fatalf("read saved state: %v", diags)
@@ -473,5 +483,130 @@ func TestComplianceFrameworkCreate_failedControlsAreNotSavedInState(t *testing.T
 	}
 	if !saved.Controls.IsNull() {
 		t.Errorf("state lists controls %v that Reco does not have", saved.Controls)
+	}
+}
+
+// upsertTimeoutServer creates and reads a framework, and never answers an upsert.
+func upsertTimeoutServer(t *testing.T, id string) *httptest.Server {
+	t.Helper()
+	list := `{"complianceFrameworks":[{"id":"` + id + `","title":"Timeout framework","isCustom":true,` +
+		`"createdAt":"t","updatedAt":"t"}],"totalResults":"1","itemsPerPage":"1"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/compliance-frameworks/create"):
+			_, _ = w.Write([]byte(`{"id":"` + id + `"}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/compliance-frameworks/list"):
+			_, _ = w.Write([]byte(list))
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/compliance-frameworks/upsert"):
+			// Outlast the client's per-attempt deadline, then return so Close is not stuck if the
+			// client has already given up. A handler that only waits on r.Context() does not see
+			// that: the server cancels it when this handler returns or writes.
+			select {
+			case <-r.Context().Done():
+			case <-time.After(time.Second):
+			}
+		default:
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func timeoutFrameworkResource(t *testing.T, srv *httptest.Server) *complianceFrameworkResource {
+	t.Helper()
+	return &complianceFrameworkResource{client: client.New(srv.URL, "k", "test",
+		client.WithRetryBackoff(func(int) time.Duration { return 0 }),
+		client.WithSlowRequestTimeout(50*time.Millisecond))}
+}
+
+func TestComplianceFrameworkCreate_upsertTimeoutExplainsUntaint(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	r := timeoutFrameworkResource(t, upsertTimeoutServer(t, id))
+
+	var schemaResp resource.SchemaResponse
+	r.Schema(ctx, resource.SchemaRequest{}, &schemaResp)
+	empty := tftypes.NewValue(schemaResp.Schema.Type().TerraformType(ctx), nil)
+	plan := tfsdk.Plan{Schema: schemaResp.Schema, Raw: empty}
+	model := complianceFrameworkResourceModel{
+		ID: types.StringUnknown(), Title: types.StringValue("Timeout framework"), Description: types.StringUnknown(),
+		Version: types.StringUnknown(), Type: types.StringUnknown(), IsActive: types.BoolUnknown(),
+		Controls:  testControlsList(t, testControl(t, map[string]any{attrControlID: "A.1"})),
+		CreatedAt: types.StringUnknown(), UpdatedAt: types.StringUnknown(),
+	}
+	if diags := plan.Set(ctx, &model); diags.HasError() {
+		t.Fatalf("build plan: %v", diags)
+	}
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: schemaResp.Schema, Raw: empty}}
+	r.Create(ctx, resource.CreateRequest{Plan: plan}, resp)
+
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected the timed-out upsert to be reported")
+	}
+	detail := strings.Join(errorDetails(resp.Diagnostics), "\n")
+	for _, want := range []string{id, "terraform untaint", "apply again", "not retried"} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("diagnostic %q does not contain %q", detail, want)
+		}
+	}
+	var saved complianceFrameworkResourceModel
+	if diags := resp.State.Get(ctx, &saved); diags.HasError() {
+		t.Fatalf("read saved state: %v", diags)
+	}
+	if saved.ID.ValueString() != id {
+		t.Errorf("state id = %q, want %q", saved.ID.ValueString(), id)
+	}
+	if !saved.Controls.IsNull() {
+		t.Errorf("state lists controls %v; an untaint would then show no diff", saved.Controls)
+	}
+}
+
+func TestComplianceFrameworkUpdate_upsertTimeoutKeepsPreviousControls(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	const id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	r := timeoutFrameworkResource(t, upsertTimeoutServer(t, id))
+
+	var schemaResp resource.SchemaResponse
+	r.Schema(ctx, resource.SchemaRequest{}, &schemaResp)
+	empty := tftypes.NewValue(schemaResp.Schema.Type().TerraformType(ctx), nil)
+	model := complianceFrameworkResourceModel{
+		ID: types.StringValue(id), Title: types.StringValue("Timeout framework"),
+		Description: types.StringValue("d"), Version: types.StringValue("1"), Type: types.StringValue("internal"),
+		IsActive:  types.BoolValue(false),
+		Controls:  testControlsList(t, testControl(t, map[string]any{attrControlID: "A.1", attrTitle: "First"})),
+		CreatedAt: types.StringValue("t"), UpdatedAt: types.StringValue("t"),
+	}
+	plan := tfsdk.Plan{Schema: schemaResp.Schema, Raw: empty}
+	state := tfsdk.State{Schema: schemaResp.Schema, Raw: empty}
+	if diags := plan.Set(ctx, &model); diags.HasError() {
+		t.Fatalf("build plan: %v", diags)
+	}
+	if diags := state.Set(ctx, &model); diags.HasError() {
+		t.Fatalf("build state: %v", diags)
+	}
+	resp := &resource.UpdateResponse{State: state}
+	r.Update(ctx, resource.UpdateRequest{Plan: plan, State: state}, resp)
+
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected the timed-out upsert to be reported")
+	}
+	detail := strings.Join(errorDetails(resp.Diagnostics), "\n")
+	for _, want := range []string{"Whether Reco saved the controls is unknown", "previous controls", "apply again"} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("diagnostic %q does not contain %q", detail, want)
+		}
+	}
+	if strings.Contains(detail, "untaint") {
+		t.Errorf("update diagnostic told the user to untaint: %s", detail)
+	}
+	var saved complianceFrameworkResourceModel
+	if diags := resp.State.Get(ctx, &saved); diags.HasError() {
+		t.Fatalf("read saved state: %v", diags)
+	}
+	if saved.Controls.IsNull() || saved.ID.ValueString() != id {
+		t.Errorf("update cleared state id=%s controls-null=%v; the previous controls must stay", saved.ID.ValueString(), saved.Controls.IsNull())
 	}
 }

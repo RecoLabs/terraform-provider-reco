@@ -336,9 +336,16 @@ func (r *complianceFrameworkResource) Create(ctx context.Context, req resource.C
 	// Create takes metadata only; the controls are added by an upsert.
 	if len(controls) > 0 {
 		if err := r.client.UpsertComplianceFramework(ctx, upsertRequest(&plan, controls)); err != nil {
-			resp.Diagnostics.AddError("Error adding controls to created compliance framework", err.Error())
-			// The server has no controls, so state must not claim it does: after an untaint a plan would show
-			// no diff and the framework would stay empty.
+			detail := err.Error()
+			if client.IsRequestTimeout(err) {
+				detail += fmt.Sprintf("\n\nThe framework was created (ID %s), but whether its controls were saved is unknown. "+
+					"Terraform marks it tainted, so the next apply would delete it and create it again. To keep it instead, run "+
+					"`terraform untaint` on this resource and apply again, which sends the controls again.", id)
+			}
+			resp.Diagnostics.AddError("Error adding controls to created compliance framework", detail)
+			// Leave the controls out of state. A rejected upsert saved none, and a timed-out one may or may
+			// not have; either way, after an untaint the next plan must still show them so apply sends them
+			// again. Recording them would hide that diff and leave the framework untouched.
 			plan.Controls = types.ListNull(plan.Controls.ElementType(ctx))
 			resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 			return
@@ -387,7 +394,12 @@ func (r *complianceFrameworkResource) Update(ctx context.Context, req resource.U
 
 	// The upsert always carries the configured controls: leaving them out would delete them.
 	if err := r.client.UpsertComplianceFramework(ctx, upsertRequest(&plan, controls)); err != nil {
-		resp.Diagnostics.AddError("Error updating compliance framework", err.Error())
+		detail := err.Error()
+		if client.IsRequestTimeout(err) {
+			detail += "\n\nWhether Reco saved the controls is unknown. State keeps the previous controls, so the next plan " +
+				"shows the change again; apply again to send the controls again."
+		}
+		resp.Diagnostics.AddError("Error updating compliance framework", detail)
 		return
 	}
 	if err := r.readInto(ctx, state.ID.ValueString(), &plan); err != nil {
