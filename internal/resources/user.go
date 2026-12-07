@@ -141,7 +141,7 @@ func (r *userResource) Create(ctx context.Context, req resource.CreateRequest, r
 	user := modelToRecoUser(&plan)
 	created, err := r.client.CreateUser(ctx, user)
 	if err != nil {
-		resp.Diagnostics.AddError("Error creating user", err.Error())
+		resp.Diagnostics.AddError("Error creating user", client.ErrorDetail(err, client.TimeoutCreate, ""))
 		return
 	}
 
@@ -213,7 +213,7 @@ func (r *userResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		EnablementStatus: plan.EnablementStatus.ValueString(),
 	}
 	if err := r.client.UpdateUser(ctx, &updateReq); err != nil {
-		resp.Diagnostics.AddError("Error updating user", err.Error())
+		resp.Diagnostics.AddError("Error updating user", client.ErrorDetail(err, client.TimeoutUpdate, ""))
 		return
 	}
 
@@ -236,7 +236,7 @@ func (r *userResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 
 	if err := r.client.DeleteUser(ctx, state.UserID.ValueString()); err != nil {
 		if !client.IsNotFound(err) {
-			resp.Diagnostics.AddError("Error deleting user", err.Error())
+			resp.Diagnostics.AddError("Error deleting user", client.ErrorDetail(err, client.TimeoutDelete, ""))
 		}
 	}
 }

@@ -12,7 +12,8 @@ pkgs="$(go list ./internal/... | grep -v '/fakereco')"
 coverpkg="$(echo "$pkgs" | paste -sd, -)"
 
 # shellcheck disable=SC2086 # $pkgs is a newline-separated package list
-go test $pkgs -count=1 -race -coverpkg="$coverpkg" -coverprofile="$profile"
+# The race detector pushes the resources suite past Go's default 10m limit.
+go test $pkgs -count=1 -race -timeout 30m -coverpkg="$coverpkg" -coverprofile="$profile"
 
 total="$(go tool cover -func="$profile" | awk '/^total:/ { gsub("%", "", $3); print $3 }')"
 echo "Total statement coverage: ${total}% (minimum ${min}%)"

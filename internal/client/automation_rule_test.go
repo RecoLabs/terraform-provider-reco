@@ -2,6 +2,10 @@ package client_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -101,6 +105,19 @@ func TestClient_getAutomationRuleWaitsForNewerVersion(t *testing.T) {
 	}
 }
 
+func TestAwaitNoAutomationRuleNamedIgnoresOtherRules(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"automationRules":[{"id":"other-id","name":"someone-elses-rule"}],"totalResults":"1"}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := client.New(srv.URL, "k", "test", client.WithRetryBackoff(func(int) time.Duration { return time.Millisecond }))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := c.AwaitNoAutomationRuleNamed(ctx, "tf-acc-already-gone"); err != nil {
+		t.Fatalf("other rules were treated as this one still existing: %v", err)
+	}
+}
+
 func TestClient_deleteWaitsUntilListDropsRule(t *testing.T) {
 	srv := fakereco.New(t)
 	c := client.New(srv.URL, fakereco.APIKey, "test", client.WithRetryBackoff(func(int) time.Duration {
@@ -165,6 +182,91 @@ func mustDeleteAutomationRule(t *testing.T, ctx context.Context, c *client.Clien
 	t.Helper()
 	if err := c.DeleteAutomationRule(ctx, id); err != nil {
 		t.Fatalf("DeleteAutomationRule(%s): %v", id, err)
+	}
+}
+
+func TestUpdateAutomationRuleRetriesNotFound(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/automation-rules/update") {
+			http.NotFound(w, r)
+			return
+		}
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte("automation rule not found"))
+			return
+		}
+		_, _ = w.Write([]byte(`{"automationRule":{"id":"rule-1","name":"renamed","version":2}}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := client.New(srv.URL, "k", "test", client.WithRetryBackoff(func(int) time.Duration { return time.Millisecond }))
+
+	got, err := c.UpdateAutomationRule(t.Context(), &client.UpdateAutomationRuleRequest{
+		ID: "rule-1", Version: 1,
+		Definition: client.AutomationRuleDefinition{Name: "renamed"},
+	})
+	if err != nil || got.Name != "renamed" {
+		t.Fatalf("UpdateAutomationRule = %+v, %v", got, err)
+	}
+	if calls.Load() != 2 {
+		t.Errorf("update sent %d times, want 2", calls.Load())
+	}
+}
+
+func TestDeleteAutomationRuleRetriesWhileTheListStillHasIt(t *testing.T) {
+	const id = "rule-1"
+	var deletes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodDelete:
+			if deletes.Add(1) == 1 {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte("automation rule not found"))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		case http.MethodGet:
+			if deletes.Load() < 2 {
+				_, _ = w.Write([]byte(`{"automationRules":[{"id":"` + id + `","name":"lagging"}],"totalResults":"1"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"automationRules":[],"totalResults":"0"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := client.New(srv.URL, "k", "test", client.WithRetryBackoff(func(int) time.Duration { return time.Millisecond }))
+
+	if err := c.DeleteAutomationRule(t.Context(), id); err != nil {
+		t.Fatalf("DeleteAutomationRule: %v", err)
+	}
+	if deletes.Load() != 2 {
+		t.Errorf("delete sent %d times, want 2", deletes.Load())
+	}
+}
+
+func TestDeleteAutomationRuleReportsTheRuleWhenTheListKeepsIt(t *testing.T) {
+	const id = "rule-1"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodDelete:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte("automation rule not found"))
+		case http.MethodGet:
+			_, _ = w.Write([]byte(`{"automationRules":[{"id":"` + id + `","name":"lagging"}],"totalResults":"1"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := client.New(srv.URL, "k", "test", client.WithRetryBackoff(func(int) time.Duration { return 0 }))
+
+	err := c.DeleteAutomationRule(t.Context(), id)
+	if err == nil || client.IsNotFound(err) || !strings.Contains(err.Error(), `automation rule "rule-1" still exists after destroy`) {
+		t.Fatalf("DeleteAutomationRule = %v, want the rule still listed", err)
 	}
 }
 

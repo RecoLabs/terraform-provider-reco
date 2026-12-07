@@ -202,7 +202,7 @@ func (r *threatDetectionExclusionResource) Create(ctx context.Context, req resou
 		ValidUntil: exclusionValidUntil(&plan),
 	})
 	if err != nil {
-		resp.Diagnostics.AddError("Error creating threat detection exclusion", err.Error())
+		resp.Diagnostics.AddError("Error creating threat detection exclusion", client.ErrorDetail(err, client.TimeoutCreate, ""))
 		return
 	}
 	plan.ID = types.StringValue(id)
@@ -259,7 +259,7 @@ func (r *threatDetectionExclusionResource) Update(ctx context.Context, req resou
 			ID:         state.ID.ValueString(),
 			Definition: exclusionDefinition(&plan),
 		}); err != nil {
-			resp.Diagnostics.AddError("Error updating threat detection exclusion", err.Error())
+			resp.Diagnostics.AddError("Error updating threat detection exclusion", client.ErrorDetail(err, client.TimeoutUpdate, ""))
 			return
 		}
 	}
@@ -269,7 +269,7 @@ func (r *threatDetectionExclusionResource) Update(ctx context.Context, req resou
 			State:      plan.State.ValueString(),
 			ValidUntil: exclusionValidUntil(&plan),
 		}); err != nil {
-			resp.Diagnostics.AddError("Error updating threat detection exclusion state", err.Error())
+			resp.Diagnostics.AddError("Error updating threat detection exclusion state", client.ErrorDetail(err, client.TimeoutUpdate, ""))
 			return
 		}
 	}
@@ -291,7 +291,7 @@ func (r *threatDetectionExclusionResource) Delete(ctx context.Context, req resou
 	}
 
 	if err := r.client.DeleteThreatDetectionExclusion(ctx, state.ID.ValueString()); err != nil && !client.IsNotFound(err) {
-		resp.Diagnostics.AddError("Error deleting threat detection exclusion", err.Error())
+		resp.Diagnostics.AddError("Error deleting threat detection exclusion", client.ErrorDetail(err, client.TimeoutDelete, ""))
 	}
 }
 

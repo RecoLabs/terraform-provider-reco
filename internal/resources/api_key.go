@@ -135,7 +135,7 @@ func (r *apiKeyResource) Create(ctx context.Context, req resource.CreateRequest,
 
 	created, err := r.client.CreateApiKey(ctx, createReq)
 	if err != nil {
-		resp.Diagnostics.AddError("Error creating API key", err.Error())
+		resp.Diagnostics.AddError("Error creating API key", client.ErrorDetail(err, client.TimeoutCreate, ""))
 		return
 	}
 
@@ -152,7 +152,7 @@ func (r *apiKeyResource) Create(ctx context.Context, req resource.CreateRequest,
 			State:        desiredState,
 		})
 		if updateErr != nil {
-			resp.Diagnostics.AddError("Error updating API key state", updateErr.Error())
+			resp.Diagnostics.AddError("Error updating API key state", client.ErrorDetail(updateErr, client.TimeoutUntaint, key.ID))
 		} else {
 			key = *updated
 		}
@@ -201,7 +201,7 @@ func (r *apiKeyResource) Update(ctx context.Context, req resource.UpdateRequest,
 	}
 	updated, err := r.client.UpdateApiKey(ctx, &updateReq)
 	if err != nil {
-		resp.Diagnostics.AddError("Error updating API key", err.Error())
+		resp.Diagnostics.AddError("Error updating API key", client.ErrorDetail(err, client.TimeoutUpdate, ""))
 		return
 	}
 
@@ -218,7 +218,7 @@ func (r *apiKeyResource) Delete(ctx context.Context, req resource.DeleteRequest,
 
 	if err := r.client.DeleteApiKey(ctx, state.ID.ValueString()); err != nil {
 		if !client.IsNotFound(err) {
-			resp.Diagnostics.AddError("Error deleting API key", err.Error())
+			resp.Diagnostics.AddError("Error deleting API key", client.ErrorDetail(err, client.TimeoutDelete, ""))
 		}
 	}
 }

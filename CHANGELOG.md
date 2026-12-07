@@ -25,3 +25,7 @@ ENHANCEMENTS:
 * `reco_threat_detection_policy` accepts `instance_to_status` on create, a map of connected instance IDs to `POLICY_STATUS_OFF`, `POLICY_STATUS_PREVIEW`, or `POLICY_STATUS_ON`. Omitting it keeps `default_status` for every instance. The update API does not accept the map, so changing or removing it replaces the policy.
 * The provider paces its requests below the Reco API's per-key rate limits (about 18 writes and 150 reads per minute, against limits of 20 and 200), so large applies no longer trip the limiter and its escalating lockouts.
 * Rate-limited (HTTP 429) and temporarily failing requests are retried with jittered backoff, honoring `Retry-After`, for at most 2 minutes per request. Each retry wait is logged at `WARN` level, and paced waits of a second or more at `INFO` level (visible with `TF_LOG=INFO`).
+
+BUG FIXES:
+
+* Every read and every write waits up to five minutes for one attempt, instead of timing out after 30 seconds and sending the request again. A later read is capped to the time left in the five-minute retry budget; a write keeps its full attempt even after a throttle, so a slow retry is not reported as a final timeout. A timed-out write is not retried, because Reco may already be applying it. A read is retried only when another full attempt still fits in that budget. The error explains how to recover: check Reco before creating again, `terraform untaint` and apply when Terraform has already stored an ID, or apply again for an update or delete.

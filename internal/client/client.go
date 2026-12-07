@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,7 +23,10 @@ import (
 )
 
 const (
-	defaultTimeout = 30 * time.Second
+	// defaultAttemptTimeout bounds one attempt of every read and every write. A large list and a
+	// complex write (a compliance framework upsert of about 45 controls and 200 posture checks) both
+	// outlast a 30s deadline. Five minutes lets that attempt finish instead of sending it again.
+	defaultAttemptTimeout = 5 * time.Minute
 
 	// MaxAttempts is how many times a request is tried before giving up on a retryable failure
 	// (429, or 5xx for requests that are safe to repeat). With the default backoff the waits add up
@@ -50,6 +54,12 @@ const (
 	// Create stores the rule in Postgres; the list reads ClickHouse, which can lag. 20s sits in
 	// the 15-30s window that covers that lag without holding the acceptance suite for a minute.
 	automationRuleVisibilityWait = 20 * time.Second
+
+	// automationRuleSettleWait is how long an update or delete waits for that replica.
+	// OpenTofu applies the next step as soon as the previous one returns, and the row can
+	// stay invisible, or still listed, for longer than the read window. Two minutes matches
+	// the acceptance destroy check.
+	automationRuleSettleWait = 2 * time.Minute
 )
 
 type Client struct {
@@ -57,6 +67,9 @@ type Client struct {
 	pageSize   int64
 	httpClient *http.Client
 	backoff    func(attempt int) time.Duration
+
+	readTimeout  time.Duration // per attempt, for reads (GET)
+	writeTimeout time.Duration // per attempt, for writes and other methods that can change Reco
 
 	retryBudget time.Duration
 	readPacer   *pacer
@@ -78,6 +91,26 @@ type Option func(*Client)
 // Tests use it to avoid sleeping between retries.
 func WithRetryBackoff(fn func(attempt int) time.Duration) Option {
 	return func(c *Client) { c.backoff = fn }
+}
+
+// WithRequestTimeout overrides how long one attempt of every read and every write may take.
+// Tests use it to exercise timeouts without waiting for the default.
+func WithRequestTimeout(d time.Duration) Option {
+	return func(c *Client) {
+		c.readTimeout = d
+		c.writeTimeout = d
+	}
+}
+
+// WithReadTimeout overrides how long one attempt of a read (GET) may take.
+func WithReadTimeout(d time.Duration) Option {
+	return func(c *Client) { c.readTimeout = d }
+}
+
+// WithWriteTimeout overrides how long one attempt of a write may take. A write that reaches this
+// deadline is not retried: Reco may already be applying it.
+func WithWriteTimeout(d time.Duration) Option {
+	return func(c *Client) { c.writeTimeout = d }
 }
 
 // WithRetryBudget overrides the total wall-clock time a single request may spend, retries included.
@@ -203,12 +236,15 @@ func New(baseURL, apiKey, version string, opts ...Option) *Client {
 	}
 	c := &Client{
 		baseURL: baseURL,
+		// No client-wide Timeout: each attempt gets its own deadline in attempt, so reads and writes
+		// can wait longer than one shared client timeout.
 		httpClient: &http.Client{
-			Timeout:   defaultTimeout,
 			Transport: transport,
 		},
-		backoff:     defaultBackoff,
-		retryBudget: defaultRetryBudget,
+		backoff:      defaultBackoff,
+		retryBudget:  defaultRetryBudget,
+		readTimeout:  defaultAttemptTimeout,
+		writeTimeout: defaultAttemptTimeout,
 	}
 	// Pace every client that talks to the real API, including sweepers and acceptance
 	// destroy checks. Those call New directly; without pacing they burst past the
@@ -292,6 +328,109 @@ func (c *Client) waitToRetry(ctx context.Context, attempt int, serverHint time.D
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	// Reads can be repeated when another attempt still fits in the retry budget. A write that gets
+	// no response may already be applied, so its timeout is not retried: sending it again only
+	// queues the same work behind the attempt still running.
+	opts := sendOptions{timeout: c.writeTimeout, retryTimeouts: false}
+	if method == http.MethodGet || method == http.MethodHead {
+		opts = sendOptions{timeout: c.readTimeout, retryTimeouts: true}
+	}
+	return c.send(ctx, opts, method, path, body, out)
+}
+
+type sendOptions struct {
+	timeout       time.Duration // per attempt. Later reads are capped to the retry budget; writes are not.
+	retryTimeouts bool          // retry a timeout when another full attempt still fits in the budget
+}
+
+// RequestTimeoutError reports a write that got no complete response within its per-attempt
+// timeout. The server may still have applied it. Attempts, RetryBudget and Earlier are set
+// when this attempt was not the first, so the diagnostic names the earlier failure.
+type RequestTimeoutError struct {
+	Method      string
+	Path        string
+	Timeout     time.Duration
+	Attempts    int
+	RetryBudget time.Duration
+	Earlier     error
+}
+
+func (e *RequestTimeoutError) Error() string {
+	base := fmt.Sprintf("%s %s: no response from the Reco API within %s", e.Method, e.Path, displayTimeout(e.Timeout))
+	if e.Attempts <= 1 {
+		return base + "; the request was not retried, and Reco may still have applied it"
+	}
+	msg := base + fmt.Sprintf("; attempt %d within the %s retry budget", e.Attempts, e.RetryBudget)
+	if e.Earlier != nil {
+		msg += fmt.Sprintf("; earlier error: %s", e.Earlier)
+	}
+	return msg + "; Reco may still have applied it"
+}
+
+// displayTimeout rounds a timeout of at least a second so a budget measured a few
+// microseconds early is reported as 5m0s rather than 4m59.999993s.
+func displayTimeout(d time.Duration) time.Duration {
+	if d >= time.Second {
+		return d.Round(time.Second)
+	}
+	return d
+}
+
+// IsRequestTimeout reports whether err is a RequestTimeoutError.
+func IsRequestTimeout(err error) bool {
+	_, ok := errors.AsType[*RequestTimeoutError](err)
+	return ok
+}
+
+// TimeoutRecovery selects the Terraform recovery steps appended to a timed-out write.
+type TimeoutRecovery int
+
+const (
+	// TimeoutCreate is a create that failed before an ID was stored.
+	TimeoutCreate TimeoutRecovery = iota
+	// TimeoutUntaint is a create that already stored an ID, so Terraform will taint the resource.
+	TimeoutUntaint
+	// TimeoutUpdate is an update. State still holds the previous values.
+	TimeoutUpdate
+	// TimeoutDelete is a delete that may already have removed the resource.
+	TimeoutDelete
+)
+
+// TimeoutGuidance returns the recovery paragraph for a timed-out request, including the
+// leading blank line. It is empty when err is not a RequestTimeoutError, so callers append
+// it instead of cutting the error text back off ErrorDetail.
+func TimeoutGuidance(err error, recovery TimeoutRecovery, id string) string {
+	if !IsRequestTimeout(err) {
+		return ""
+	}
+	switch recovery {
+	case TimeoutUntaint:
+		return fmt.Sprintf("\n\nThe resource was created (ID %s), but whether Reco saved the rest of this "+
+			"change is unknown. Terraform marks it tainted, so the next apply would delete it and create it again. "+
+			"To keep it instead, run `terraform untaint` on this resource and apply again.", id)
+	case TimeoutDelete:
+		return "\n\nWhether Reco deleted the resource is unknown. Apply again to retry the delete."
+	case TimeoutCreate:
+		return "\n\nWhether Reco created the resource is unknown. Check Reco before applying again, " +
+			"so a second apply does not create a duplicate."
+	case TimeoutUpdate:
+		return "\n\nWhether Reco saved this change is unknown. State keeps the previous values, " +
+			"so the next plan shows the change again; apply again to send it again."
+	default:
+		return ""
+	}
+}
+
+// ErrorDetail returns err's text. A RequestTimeoutError also explains how to recover in Terraform.
+// id is the resource ID already stored in state; it is used for TimeoutUntaint.
+func ErrorDetail(err error, recovery TimeoutRecovery, id string) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error() + TimeoutGuidance(err, recovery, id)
+}
+
+func (c *Client) send(ctx context.Context, opts sendOptions, method, path string, body, out any) error {
 	var bodyBytes []byte
 	if body != nil {
 		var err error
@@ -317,49 +456,41 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		if attempt == 0 {
 			deadline = time.Now().Add(c.retryBudget)
 		}
-
-		var reqBody io.Reader
-		if bodyBytes != nil {
-			reqBody = bytes.NewReader(bodyBytes)
+		// Later read attempts are capped to the time left in the budget, so one read cannot
+		// start a fresh full timeout after the budget is nearly spent. Attempt 0 is not capped:
+		// the budget was just set, and shaving off the nanoseconds since then reports
+		// 4m59.999993s instead of 5m0s. Writes are not capped. A 429 or 5xx retry of a slow
+		// upsert must keep its full write timeout; a shorter one would time out and be treated
+		// as final even though Reco had applied nothing.
+		timeout := opts.timeout
+		if attempt > 0 && opts.retryTimeouts {
+			if remaining := time.Until(deadline); remaining > 0 && remaining < timeout {
+				timeout = remaining
+			}
 		}
-		req, err := http.NewRequestWithContext(ctx, method, c.apiURL(path), reqBody)
-		if err != nil {
-			return fmt.Errorf("create request: %w", err)
-		}
 
-		resp, err := c.httpClient.Do(req)
+		status, respHeader, respBody, err := c.attempt(ctx, timeout, method, path, bodyBytes)
 		if err != nil {
-			// POST is not idempotent; the server may already have applied the request.
-			if method == http.MethodPost {
-				return err
+			if stop, ret := c.attemptFailed(ctx, opts, method, path, timeout, attempt, deadline, lastErr, err); stop {
+				return ret
 			}
 			lastErr = err
 			continue
 		}
 
-		respBody, err := io.ReadAll(http.MaxBytesReader(nil, resp.Body, 64<<20))
-		_ = resp.Body.Close()
-		if err != nil {
-			if method == http.MethodPost {
-				return fmt.Errorf("read response body: %w", err)
-			}
-			lastErr = fmt.Errorf("read response body: %w", err)
+		if status == http.StatusTooManyRequests ||
+			(status >= 500 && method != http.MethodPost) {
+			lastErr = fmt.Errorf("HTTP %d: %s", status, string(respBody))
+			serverHint = retryAfter(respHeader, time.Now())
 			continue
 		}
 
-		if resp.StatusCode == http.StatusTooManyRequests ||
-			(resp.StatusCode >= 500 && method != http.MethodPost) {
-			lastErr = fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody))
-			serverHint = retryAfter(resp.Header, time.Now())
-			continue
-		}
-
-		if resp.StatusCode == http.StatusNotFound {
+		if status == http.StatusNotFound {
 			return &NotFoundError{Message: fmt.Sprintf("HTTP 404: %s", string(respBody))}
 		}
 
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody))
+		if status < 200 || status >= 300 {
+			return fmt.Errorf("HTTP %d: %s", status, string(respBody))
 		}
 
 		if out != nil && len(respBody) > 0 {
@@ -370,6 +501,84 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		return nil
 	}
 	return fmt.Errorf("after %d attempts: %w", MaxAttempts, lastErr)
+}
+
+// attemptFailed reports whether this transport error ends the request. A caller's cancel is
+// returned as itself. A write timeout is not retried. A read timeout is retried only when
+// another full attempt still fits in the budget.
+func (c *Client) attemptFailed(
+	ctx context.Context, opts sendOptions, method, path string, timeout time.Duration,
+	attempt int, deadline time.Time, lastErr, err error,
+) (bool, error) {
+	if ctx.Err() != nil {
+		return true, err
+	}
+	timedOut := errors.Is(err, context.DeadlineExceeded)
+	if timedOut && !opts.retryTimeouts {
+		return true, requestTimeout(method, path, timeout, attempt, c.retryBudget, lastErr)
+	}
+	if timedOut && !c.anotherAttemptFits(deadline, opts.timeout, attempt+1) {
+		msg := fmt.Sprintf("%s %s: no response from the Reco API within %s; another attempt would pass the %s retry budget",
+			method, path, displayTimeout(timeout), c.retryBudget)
+		if attempt > 0 {
+			msg += fmt.Sprintf("; attempt %d", attempt+1)
+			if lastErr != nil {
+				msg += fmt.Sprintf("; earlier error: %s", lastErr)
+			}
+		}
+		return true, fmt.Errorf("%s: %w", msg, err)
+	}
+	// POST is not idempotent; the server may already have applied the request.
+	if method == http.MethodPost {
+		return true, err
+	}
+	return false, nil
+}
+
+// requestTimeout builds the error for a write that got no response. A later attempt records
+// how many tries ran, the retry budget, and the previous failure.
+func requestTimeout(method, path string, timeout time.Duration, attempt int, budget time.Duration, earlier error) error {
+	rte := &RequestTimeoutError{Method: method, Path: path, Timeout: timeout}
+	if attempt > 0 {
+		rte.Attempts = attempt + 1
+		rte.RetryBudget = budget
+		rte.Earlier = earlier
+	}
+	return rte
+}
+
+// anotherAttemptFits reports whether a retry wait plus one more full attempt still ends
+// by the retry deadline. A timeout that consumed the budget is not retried.
+func (c *Client) anotherAttemptFits(deadline time.Time, attemptTimeout time.Duration, nextAttempt int) bool {
+	return time.Until(deadline) >= c.backoff(nextAttempt)+attemptTimeout
+}
+
+// attempt sends one request and reads the whole response within timeout.
+func (c *Client) attempt(
+	ctx context.Context, timeout time.Duration, method, path string, bodyBytes []byte,
+) (statusCode int, header http.Header, respBody []byte, err error) {
+	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	var reqBody io.Reader
+	if bodyBytes != nil {
+		reqBody = bytes.NewReader(bodyBytes)
+	}
+	req, err := http.NewRequestWithContext(attemptCtx, method, c.apiURL(path), reqBody)
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("create request: %w", err)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	respBody, err = io.ReadAll(http.MaxBytesReader(nil, resp.Body, 64<<20))
+	_ = resp.Body.Close()
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("read response body: %w", err)
+	}
+	return resp.StatusCode, resp.Header, respBody, nil
 }
 
 type NotFoundError struct {
@@ -731,22 +940,29 @@ func (c *Client) AwaitAutomationRuleDeleted(ctx context.Context, id string) erro
 // AwaitNoAutomationRuleNamed is the destroy check's view of the same lag: the
 // rule keeps its name in the list for a short time after delete.
 func (c *Client) AwaitNoAutomationRuleNamed(ctx context.Context, name string) error {
-	deadline := time.Now().Add(automationRuleVisibilityWait)
+	deadline := pollDeadline(ctx, automationRuleSettleWait)
 	var attempt int
+	var lastErr error
 	for {
 		rules, err := c.automationRulesByFilter(ctx, "name eq "+scimQuote(name))
-		if err != nil {
-			return err
-		}
-		if len(rules) == 0 {
+		switch {
+		case err == nil && !slices.ContainsFunc(rules, func(rule AutomationRule) bool { return rule.Name == name }):
+			// A filter the API ignores still returns other rules. Only this name counts.
 			return nil
+		case err != nil:
+			lastErr = err
+		default:
+			lastErr = errAutomationRuleStillExists(name)
 		}
 		wait := c.automationRuleNotFoundWait(attempt, deadline)
 		if wait <= 0 {
-			return fmt.Errorf("automation rule %q still exists after destroy", name)
+			return lastErr
 		}
 		attempt++
 		if err := c.sleepAutomationRuleRetry(ctx, wait); err != nil {
+			if lastErr != nil {
+				return lastErr
+			}
 			return err
 		}
 	}
@@ -758,7 +974,12 @@ type automationRuleRead struct {
 }
 
 func (c *Client) readAutomationRule(ctx context.Context, id string, want automationRuleRead) (*AutomationRule, error) {
-	deadline := time.Now().Add(automationRuleVisibilityWait)
+	window := automationRuleVisibilityWait
+	if want.untilGone {
+		// A deleted row can outlive the read window.
+		window = automationRuleSettleWait
+	}
+	deadline := pollDeadline(ctx, window)
 	var attempt int
 	var last *AutomationRule
 	var lastErr error
@@ -795,9 +1016,13 @@ func automationRuleReadSettled(rule *AutomationRule, err error, want automationR
 	return want.minVersion <= 0 || rule.Version >= want.minVersion
 }
 
+func errAutomationRuleStillExists(key string) error {
+	return fmt.Errorf("automation rule %q still exists after destroy", key)
+}
+
 func automationRuleReadTimeout(id string, rule *AutomationRule, err error, want automationRuleRead) error {
 	if want.untilGone {
-		return fmt.Errorf("automation rule %q still exists after destroy", id)
+		return errAutomationRuleStillExists(id)
 	}
 	if rule != nil && want.minVersion > 0 && rule.Version < want.minVersion {
 		return fmt.Errorf("automation rule %q is still at version %d, want at least %d", id, rule.Version, want.minVersion)
@@ -827,7 +1052,7 @@ func (c *Client) fetchAutomationRuleByID(ctx context.Context, id string) (*Autom
 	if err := c.do(ctx, http.MethodGet, "/automation-rules/list?"+params.Encode(), nil, &resp); err != nil {
 		return nil, err
 	}
-	if len(resp.AutomationRules) == 0 {
+	if len(resp.AutomationRules) == 0 || resp.AutomationRules[0].ID != id {
 		return nil, &NotFoundError{Message: fmt.Sprintf("automation rule with id %q not found", id)}
 	}
 	return &resp.AutomationRules[0], nil
@@ -860,7 +1085,13 @@ func (c *Client) automationRuleNotFoundWait(attempt int, deadline time.Time) tim
 
 func (c *Client) UpdateAutomationRule(ctx context.Context, req *UpdateAutomationRuleRequest) (*AutomationRule, error) {
 	var resp AutomationRuleResponse
-	if err := c.do(ctx, http.MethodPut, "/automation-rules/update", req, &resp); err != nil {
+	// The update reads ClickHouse. A rule created a moment ago can 404 until that
+	// replica catches up, so a not-found is retried for the settle window.
+	err := c.retryNotFound(ctx, func() error {
+		resp = AutomationRuleResponse{}
+		return c.do(ctx, http.MethodPut, "/automation-rules/update", req, &resp)
+	})
+	if err != nil {
 		return nil, err
 	}
 	if resp.AutomationRule.ID == "" {
@@ -871,7 +1102,11 @@ func (c *Client) UpdateAutomationRule(ctx context.Context, req *UpdateAutomation
 
 func (c *Client) SetAutomationRuleState(ctx context.Context, req SetAutomationRuleStateRequest) (*AutomationRule, error) {
 	var resp AutomationRuleResponse
-	if err := c.do(ctx, http.MethodPut, "/automation-rules/"+url.PathEscape(req.ID)+"/state", req, &resp); err != nil {
+	err := c.retryNotFound(ctx, func() error {
+		resp = AutomationRuleResponse{}
+		return c.do(ctx, http.MethodPut, "/automation-rules/"+url.PathEscape(req.ID)+"/state", req, &resp)
+	})
+	if err != nil {
 		return nil, err
 	}
 	if resp.AutomationRule.ID == "" {
@@ -881,7 +1116,62 @@ func (c *Client) SetAutomationRuleState(ctx context.Context, req SetAutomationRu
 }
 
 func (c *Client) DeleteAutomationRule(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodDelete, "/automation-rules/"+url.PathEscape(id), nil, nil)
+	// A 2xx delete is done here. AwaitAutomationRuleDeleted waits for the list.
+	// Resend DELETE only when it 404s while the list still has the row: the
+	// replica has not shown the write yet.
+	return c.pollUntil(ctx, automationRuleSettleWait, func() (bool, error) {
+		err := c.do(ctx, http.MethodDelete, "/automation-rules/"+url.PathEscape(id), nil, nil)
+		if err == nil || !IsNotFound(err) {
+			return true, err
+		}
+		if _, getErr := c.fetchAutomationRuleByID(ctx, id); IsNotFound(getErr) {
+			return true, err
+		} else if getErr != nil {
+			return true, getErr
+		}
+		// Still listed. pollUntil returns this, not the 404, when the window runs out,
+		// so callers that ignore NotFound do not skip a rule that was never deleted.
+		return false, errAutomationRuleStillExists(id)
+	})
+}
+
+// retryNotFound runs op again when it returns NotFound, until the settle window
+// is spent. A zero backoff, which the unit tests install, tries once.
+func (c *Client) retryNotFound(ctx context.Context, op func() error) error {
+	return c.pollUntil(ctx, automationRuleSettleWait, func() (bool, error) {
+		err := op()
+		return !IsNotFound(err), err
+	})
+}
+
+// pollUntil calls step until it is done, the window or an earlier context
+// deadline runs out, or ctx is canceled. The same wait is used by every
+// automation-rule poll.
+func (c *Client) pollUntil(ctx context.Context, window time.Duration, step func() (bool, error)) error {
+	deadline := pollDeadline(ctx, window)
+	var attempt int
+	for {
+		done, err := step()
+		if done || err == nil {
+			return err
+		}
+		wait := c.automationRuleNotFoundWait(attempt, deadline)
+		if wait <= 0 {
+			return err
+		}
+		attempt++
+		if sleepErr := c.sleepAutomationRuleRetry(ctx, wait); sleepErr != nil {
+			return sleepErr
+		}
+	}
+}
+
+func pollDeadline(ctx context.Context, window time.Duration) time.Time {
+	deadline := time.Now().Add(window)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		return d
+	}
+	return deadline
 }
 
 func (c *Client) ListAllAutomationRules(ctx context.Context) ([]AutomationRule, error) {

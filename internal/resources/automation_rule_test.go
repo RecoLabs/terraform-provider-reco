@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"testing"
-	"time"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
@@ -97,44 +96,10 @@ resource "reco_automation_rule" "test" {
 `, name, enabled, message)
 }
 
-// automationRuleDestroyWait is how long the destroy check polls the list. Delete
-// removes the Postgres row immediately; ClickHouse can still return it.
-const automationRuleDestroyWait = 30 * time.Second
-
 func checkAutomationRuleDestroyed(name string) resource.TestCheckFunc {
 	return func(_ *terraform.State) error {
 		c := client.New(os.Getenv("RECO_BASE_URL"), os.Getenv("RECO_API_KEY"), "test")
-		deadline := time.Now().Add(automationRuleDestroyWait)
-		backoff := time.Second
-		var lastErr error
-		for {
-			rules, err := c.ListAllAutomationRules(context.Background())
-			switch {
-			case err != nil:
-				lastErr = err
-			case automationRuleNamed(rules, name):
-				lastErr = fmt.Errorf("automation rule %q still exists after destroy", name)
-			default:
-				return nil
-			}
-			remaining := time.Until(deadline)
-			if remaining <= 0 {
-				return lastErr
-			}
-			wait := min(backoff, remaining)
-			time.Sleep(wait)
-			if backoff < 8*time.Second {
-				backoff *= 2
-			}
-		}
+		// The client's settle window is the wait. A shorter context here would only cut it.
+		return c.AwaitNoAutomationRuleNamed(context.Background(), name)
 	}
-}
-
-func automationRuleNamed(rules []client.AutomationRule, name string) bool {
-	for i := range rules {
-		if rules[i].Name == name {
-			return true
-		}
-	}
-	return false
 }

@@ -253,15 +253,22 @@ func (r *postureCheckResource) Create(ctx context.Context, req resource.CreateRe
 	def := modelToPostureCheckDef(&plan)
 	id, err := r.client.CreatePostureCheck(ctx, &def)
 	if err != nil {
-		resp.Diagnostics.AddError("Error creating posture check", err.Error())
+		resp.Diagnostics.AddError("Error creating posture check", client.ErrorDetail(err, client.TimeoutCreate, ""))
 		return
 	}
 	plan.ID = types.StringValue(id)
+	// Store the ID before the follow-up update. A timeout there tells the user to untaint, which
+	// requires the resource to be in state even when the read-back below fails.
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
 	// Create ignores defaultStatus and starts the check ON; update applies it.
 	if def.DefaultStatus != "" {
 		if err := r.client.UpdatePostureCheck(ctx, id, &def); err != nil {
-			resp.Diagnostics.AddError("Error applying default_status to created posture check", err.Error())
+			resp.Diagnostics.AddError("Error applying default_status to created posture check", client.ErrorDetail(err, client.TimeoutUntaint, id))
+			return
 		}
 	}
 
@@ -302,7 +309,7 @@ func (r *postureCheckResource) Update(ctx context.Context, req resource.UpdateRe
 
 	defUpd := modelToPostureCheckDef(&plan)
 	if err := r.client.UpdatePostureCheck(ctx, state.ID.ValueString(), &defUpd); err != nil {
-		resp.Diagnostics.AddError("Error updating posture check", err.Error())
+		resp.Diagnostics.AddError("Error updating posture check", client.ErrorDetail(err, client.TimeoutUpdate, ""))
 		return
 	}
 
@@ -322,7 +329,7 @@ func (r *postureCheckResource) Delete(ctx context.Context, req resource.DeleteRe
 
 	if err := r.client.DeletePostureCheck(ctx, state.ID.ValueString()); err != nil {
 		if !client.IsNotFound(err) {
-			resp.Diagnostics.AddError("Error deleting posture check", err.Error())
+			resp.Diagnostics.AddError("Error deleting posture check", client.ErrorDetail(err, client.TimeoutDelete, ""))
 		}
 	}
 }

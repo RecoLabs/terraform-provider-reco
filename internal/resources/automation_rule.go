@@ -334,7 +334,7 @@ func (r *automationRuleResource) Create(ctx context.Context, req resource.Create
 		Enabled:    plannedEnabled(plan.Enabled),
 	})
 	if err != nil {
-		resp.Diagnostics.AddError("Error creating automation rule", err.Error())
+		resp.Diagnostics.AddError("Error creating automation rule", client.ErrorDetail(err, client.TimeoutCreate, ""))
 		return
 	}
 	plan.ID = types.StringValue(created.ID)
@@ -441,19 +441,23 @@ func (r *automationRuleResource) Update(ctx context.Context, req resource.Update
 }
 
 func partialUpdateDetail(definitionWritten, stateWritten bool, err error) string {
+	var lead, follow string
 	switch {
 	case definitionWritten && stateWritten:
-		return "The rule definition was updated and its enabled state was changed, but reading the rule back failed: " +
-			err.Error() + ". Terraform kept the previous state. Refresh and apply again."
+		lead = "The rule definition was updated and its enabled state was changed, but reading the rule back failed: "
+		follow = "Terraform kept the previous state. Refresh and apply again."
 	case definitionWritten:
-		return "The rule definition was updated, but turning the rule on or off failed: " +
-			err.Error() + ". Terraform kept the previous state. Refresh and apply again to finish the enabled change."
+		lead = "The rule definition was updated, but turning the rule on or off failed: "
+		follow = "Terraform kept the previous state. Refresh and apply again to finish the enabled change."
 	case stateWritten:
-		return "The rule was turned on or off, but reading it back failed: " +
-			err.Error() + ". Terraform kept the previous state. Refresh and apply again."
+		lead = "The rule was turned on or off, but reading it back failed: "
+		follow = "Terraform kept the previous state. Refresh and apply again."
 	default:
-		return err.Error()
+		return client.ErrorDetail(err, client.TimeoutUpdate, "")
 	}
+	// The guidance paragraph comes from the client. Appending ErrorDetail here would repeat
+	// the error text, and cutting that text off the front would depend on how it is joined.
+	return lead + err.Error() + ". " + follow + client.TimeoutGuidance(err, client.TimeoutUpdate, "")
 }
 
 func (r *automationRuleResource) updateDefinition(ctx context.Context, plan, state *automationRuleResourceModel) (*client.AutomationRule, diag.Diagnostics) {
@@ -461,13 +465,22 @@ func (r *automationRuleResource) updateDefinition(ctx context.Context, plan, sta
 	if diags.HasError() {
 		return nil, diags
 	}
+	version := ruleVersion(state.Version)
+	if version < 1 {
+		current, err := r.client.AwaitAutomationRuleVersion(ctx, state.ID.ValueString(), 1)
+		if err != nil {
+			diags.AddError("Error reading automation rule before update", err.Error())
+			return nil, diags
+		}
+		version = current.Version
+	}
 	rule, err := r.client.UpdateAutomationRule(ctx, &client.UpdateAutomationRuleRequest{
 		ID:         state.ID.ValueString(),
 		Definition: definition,
-		Version:    ruleVersion(state.Version),
+		Version:    version,
 	})
 	if err != nil {
-		diags.AddError("Error updating automation rule", err.Error())
+		diags.AddError("Error updating automation rule", client.ErrorDetail(err, client.TimeoutUpdate, ""))
 		return nil, diags
 	}
 	return rule, diags
@@ -481,7 +494,7 @@ func (r *automationRuleResource) Delete(ctx context.Context, req resource.Delete
 	}
 	id := state.ID.ValueString()
 	if err := r.client.DeleteAutomationRule(ctx, id); err != nil && !client.IsNotFound(err) {
-		resp.Diagnostics.AddError("Error deleting automation rule", err.Error())
+		resp.Diagnostics.AddError("Error deleting automation rule", client.ErrorDetail(err, client.TimeoutDelete, ""))
 		return
 	}
 	// The list keeps the deleted row until ClickHouse catches up. Wait it out so the

@@ -320,7 +320,7 @@ func (r *complianceFrameworkResource) Create(ctx context.Context, req resource.C
 		IsActive:    plan.IsActive.ValueBool(),
 	})
 	if err != nil {
-		resp.Diagnostics.AddError("Error creating compliance framework", err.Error())
+		resp.Diagnostics.AddError("Error creating compliance framework", client.ErrorDetail(err, client.TimeoutCreate, ""))
 		return
 	}
 	// Keep the ID in state from here on, so a failure below leaves a tainted
@@ -336,9 +336,10 @@ func (r *complianceFrameworkResource) Create(ctx context.Context, req resource.C
 	// Create takes metadata only; the controls are added by an upsert.
 	if len(controls) > 0 {
 		if err := r.client.UpsertComplianceFramework(ctx, upsertRequest(&plan, controls)); err != nil {
-			resp.Diagnostics.AddError("Error adding controls to created compliance framework", err.Error())
-			// The server has no controls, so state must not claim it does: after an untaint a plan would show
-			// no diff and the framework would stay empty.
+			resp.Diagnostics.AddError("Error adding controls to created compliance framework", client.ErrorDetail(err, client.TimeoutUntaint, id))
+			// Leave the controls out of state. A rejected upsert saved none, and a timed-out one may or may
+			// not have; either way, after an untaint the next plan must still show them so apply sends them
+			// again. Recording them would hide that diff and leave the framework untouched.
 			plan.Controls = types.ListNull(plan.Controls.ElementType(ctx))
 			resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 			return
@@ -387,7 +388,7 @@ func (r *complianceFrameworkResource) Update(ctx context.Context, req resource.U
 
 	// The upsert always carries the configured controls: leaving them out would delete them.
 	if err := r.client.UpsertComplianceFramework(ctx, upsertRequest(&plan, controls)); err != nil {
-		resp.Diagnostics.AddError("Error updating compliance framework", err.Error())
+		resp.Diagnostics.AddError("Error updating compliance framework", client.ErrorDetail(err, client.TimeoutUpdate, ""))
 		return
 	}
 	if err := r.readInto(ctx, state.ID.ValueString(), &plan); err != nil {
@@ -405,7 +406,7 @@ func (r *complianceFrameworkResource) Delete(ctx context.Context, req resource.D
 	}
 
 	if err := r.client.DeleteComplianceFramework(ctx, state.ID.ValueString()); err != nil && !client.IsNotFound(err) {
-		resp.Diagnostics.AddError("Error deleting compliance framework", err.Error())
+		resp.Diagnostics.AddError("Error deleting compliance framework", client.ErrorDetail(err, client.TimeoutDelete, ""))
 	}
 }
 

@@ -167,7 +167,7 @@ func (r *threatDetectionPolicyResource) Create(ctx context.Context, req resource
 	}
 	id, err := r.client.CreateThreatDetectionPolicy(ctx, &def, instanceToStatus)
 	if err != nil {
-		resp.Diagnostics.AddError("Error creating threat detection policy", err.Error())
+		resp.Diagnostics.AddError("Error creating threat detection policy", client.ErrorDetail(err, client.TimeoutCreate, ""))
 		return
 	}
 	plan.ID = types.StringValue(id)
@@ -214,7 +214,7 @@ func (r *threatDetectionPolicyResource) Update(ctx context.Context, req resource
 
 	defUpd := modelToTDPolicyDef(&plan)
 	if err := r.client.UpdateThreatDetectionPolicy(ctx, state.ID.ValueString(), &defUpd); err != nil {
-		resp.Diagnostics.AddError("Error updating threat detection policy", err.Error())
+		resp.Diagnostics.AddError("Error updating threat detection policy", client.ErrorDetail(err, client.TimeoutUpdate, ""))
 		return
 	}
 
@@ -236,7 +236,7 @@ func (r *threatDetectionPolicyResource) Delete(ctx context.Context, req resource
 
 	if err := r.client.DeleteThreatDetectionPolicy(ctx, state.ID.ValueString()); err != nil {
 		if !client.IsNotFound(err) {
-			resp.Diagnostics.AddError("Error deleting threat detection policy", err.Error())
+			resp.Diagnostics.AddError("Error deleting threat detection policy", client.ErrorDetail(err, client.TimeoutDelete, ""))
 		}
 	}
 }
