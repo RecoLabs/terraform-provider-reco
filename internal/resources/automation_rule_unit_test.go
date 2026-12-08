@@ -1,6 +1,7 @@
 package resources_test
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -425,7 +426,7 @@ func TestAutomationRule_recreatedWhenDeletedOutOfBand(t *testing.T) {
 			ConfigPlanChecks: expectAction(automationRuleAddr, plancheck.ResourceActionCreate),
 			Check: func(*terraform.State) error {
 				if findAutomationRule(srv, "Drift rule") == nil {
-					return fmt.Errorf("rule was not recreated")
+					return errors.New("rule was not recreated")
 				}
 				return nil
 			},

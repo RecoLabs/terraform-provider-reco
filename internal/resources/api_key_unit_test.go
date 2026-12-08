@@ -2,6 +2,7 @@
 package resources_test
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -273,7 +274,7 @@ func TestAPIKey_rejectsInvalidState(t *testing.T) {
 				resource.TestCheckResourceAttr("reco_api_key.test", "state", "APPLICATION_KEY_STATE_ACTIVE"),
 				func(*terraform.State) error {
 					if created {
-						return fmt.Errorf("invalid state created a key before validation")
+						return errors.New("invalid state created a key before validation")
 					}
 					return nil
 				},
@@ -308,7 +309,7 @@ func TestAPIKey_recreatedWhenDeletedOutOfBand(t *testing.T) {
 			ConfigPlanChecks: expectAction("reco_api_key.test", plancheck.ResourceActionCreate),
 			Check: func(*terraform.State) error {
 				if findAPIKey(srv, "drift") == nil {
-					return fmt.Errorf("key was not recreated")
+					return errors.New("key was not recreated")
 				}
 				return nil
 			},

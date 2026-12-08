@@ -1,6 +1,7 @@
 package resources_test
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -253,7 +254,7 @@ func TestThreatDetectionExclusion_recreatedWhenDeletedOutOfBand(t *testing.T) {
 			ConfigPlanChecks: expectAction(exclusionAddr, plancheck.ResourceActionCreate),
 			Check: func(*terraform.State) error {
 				if findExclusion(srv, "Drift exclusion") == nil {
-					return fmt.Errorf("exclusion was not recreated")
+					return errors.New("exclusion was not recreated")
 				}
 				return nil
 			},
@@ -284,7 +285,7 @@ func TestThreatDetectionExclusion_readFailureAfterCreateKeepsID(t *testing.T) {
 					return fmt.Errorf("replacement should leave one exclusion, got %d", n)
 				}
 				if srv.CountRequests(http.MethodDelete, "/exclusions/exclusion-1") != 1 {
-					return fmt.Errorf("saved id exclusion-1 was not deleted before the replacement create")
+					return errors.New("saved id exclusion-1 was not deleted before the replacement create")
 				}
 				return nil
 			},

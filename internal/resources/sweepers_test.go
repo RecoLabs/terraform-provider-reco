@@ -56,7 +56,7 @@ func sweeperFunc(sweep func(context.Context, *client.Client) error) func(string)
 	return func(string) error {
 		baseURL, apiKey := os.Getenv("RECO_BASE_URL"), os.Getenv("RECO_API_KEY")
 		if baseURL == "" || apiKey == "" {
-			return fmt.Errorf("RECO_BASE_URL and RECO_API_KEY must be set to run sweepers")
+			return errors.New("RECO_BASE_URL and RECO_API_KEY must be set to run sweepers")
 		}
 		return sweep(context.Background(), client.New(baseURL, apiKey, "sweeper"))
 	}

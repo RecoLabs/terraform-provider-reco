@@ -3,6 +3,7 @@ package resources_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -47,7 +48,7 @@ func TestAccRecoUser_basic(t *testing.T) {
 
 	ts := acctestutil.Suffix()
 	email := fmt.Sprintf("tf-acc-test-%s@reco-test.example.com", ts)
-	roleName := fmt.Sprintf("tf-acc-user-role-%s", ts)
+	roleName := "tf-acc-user-role-" + ts
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: providerFactories(),
@@ -76,7 +77,7 @@ func TestAccRecoUser_update(t *testing.T) {
 
 	ts := acctestutil.Suffix()
 	email := fmt.Sprintf("tf-acc-update-%s@reco-test.example.com", ts)
-	roleName := fmt.Sprintf("tf-acc-user-role-%s", ts)
+	roleName := "tf-acc-user-role-" + ts
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: providerFactories(),
@@ -105,7 +106,7 @@ func TestAccRecoUser_import(t *testing.T) {
 
 	ts := acctestutil.Suffix()
 	email := fmt.Sprintf("tf-acc-import-%s@reco-test.example.com", ts)
-	roleName := fmt.Sprintf("tf-acc-user-role-%s", ts)
+	roleName := "tf-acc-user-role-" + ts
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: providerFactories(),
@@ -159,7 +160,7 @@ func TestAccRecoUser_import_by_id(t *testing.T) {
 
 	ts := acctestutil.Suffix()
 	email := fmt.Sprintf("tf-acc-imp-id-%s@reco-test.example.com", ts)
-	roleName := fmt.Sprintf("tf-acc-user-role-%s", ts)
+	roleName := "tf-acc-user-role-" + ts
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: providerFactories(),
@@ -177,7 +178,7 @@ func TestAccRecoUser_import_by_id(t *testing.T) {
 				ImportStateIdFunc: func(s *terraform.State) (string, error) {
 					rs, ok := s.RootModule().Resources["reco_user.test"]
 					if !ok {
-						return "", fmt.Errorf("reco_user.test not in state")
+						return "", errors.New("reco_user.test not in state")
 					}
 					return rs.Primary.Attributes["user_id"], nil
 				},

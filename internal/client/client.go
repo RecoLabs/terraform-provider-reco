@@ -231,7 +231,7 @@ func (c *Client) effectivePageSize() int64 {
 func New(baseURL, apiKey, version string, opts ...Option) *Client {
 	transport := &userAgentTransport{
 		base:      http.DefaultTransport,
-		userAgent: fmt.Sprintf("reco-tf-provider/%s", version),
+		userAgent: "reco-tf-provider/" + version,
 		apiKey:    apiKey,
 	}
 	c := &Client{
@@ -486,7 +486,7 @@ func (c *Client) send(ctx context.Context, opts sendOptions, method, path string
 		}
 
 		if status == http.StatusNotFound {
-			return &NotFoundError{Message: fmt.Sprintf("HTTP 404: %s", string(respBody))}
+			return &NotFoundError{Message: "HTTP 404: " + string(respBody)}
 		}
 
 		if status < 200 || status >= 300 {
@@ -648,10 +648,10 @@ func (c *Client) listUsers(ctx context.Context, filter string, startIndex, count
 		params.Set("filters", filter)
 	}
 	if count > 0 {
-		params.Set("count", fmt.Sprintf("%d", count))
+		params.Set("count", strconv.FormatInt(count, 10))
 	}
 	if startIndex > 0 {
-		params.Set("startIndex", fmt.Sprintf("%d", startIndex))
+		params.Set("startIndex", strconv.FormatInt(startIndex, 10))
 	}
 	if len(params) > 0 {
 		path += "?" + params.Encode()
@@ -1288,8 +1288,8 @@ func paginateList[T any](
 
 	for {
 		params := base.Query()
-		params.Set("count", fmt.Sprintf("%d", pageSize))
-		params.Set("startIndex", fmt.Sprintf("%d", startIndex))
+		params.Set("count", strconv.FormatInt(pageSize, 10))
+		params.Set("startIndex", strconv.FormatInt(startIndex, 10))
 		base.RawQuery = params.Encode()
 
 		var raw json.RawMessage

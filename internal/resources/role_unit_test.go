@@ -2,6 +2,7 @@
 package resources_test
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -127,7 +128,7 @@ func TestRole_recreatedWhenDeletedOutOfBand(t *testing.T) {
 			ConfigPlanChecks: expectAction("reco_role.test", plancheck.ResourceActionCreate),
 			Check: func(_ *terraform.State) error {
 				if findRole(srv, "drift") == nil {
-					return fmt.Errorf("role was not recreated")
+					return errors.New("role was not recreated")
 				}
 				return nil
 			},

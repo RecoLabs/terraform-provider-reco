@@ -1,6 +1,7 @@
 package client
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -34,7 +35,7 @@ func TestIsNotFound(t *testing.T) {
 	if !IsNotFound(fmt.Errorf("wrap: %w", nfe)) {
 		t.Fatal("expected IsNotFound true for wrapped *NotFoundError")
 	}
-	if IsNotFound(fmt.Errorf("unrelated error")) {
+	if IsNotFound(errors.New("unrelated error")) {
 		t.Fatal("expected IsNotFound false for unrelated error")
 	}
 	if IsNotFound(nil) {

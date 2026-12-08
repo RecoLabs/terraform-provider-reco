@@ -2,6 +2,7 @@
 package resources_test
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -142,7 +143,7 @@ func TestThreatDetectionPolicy_recreatedWhenDeletedOutOfBand(t *testing.T) {
 			ConfigPlanChecks: expectAction("reco_threat_detection_policy.test", plancheck.ResourceActionCreate),
 			Check: func(*terraform.State) error {
 				if findPolicy(srv, "Policy drift one") == nil {
-					return fmt.Errorf("policy was not recreated")
+					return errors.New("policy was not recreated")
 				}
 				return nil
 			},
@@ -219,7 +220,7 @@ func TestThreatDetectionPolicy_omitInstanceToStatusHasNoDiff(t *testing.T) {
 			Check: func(*terraform.State) error {
 				p := findPolicy(srv, "Policy default only")
 				if p == nil {
-					return fmt.Errorf("policy was not created")
+					return errors.New("policy was not created")
 				}
 				if status := srv.PolicyInstanceStatus(p.ID); len(status) != 0 {
 					return fmt.Errorf("omitted instance_to_status was sent as %v", status)

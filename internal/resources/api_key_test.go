@@ -3,6 +3,7 @@ package resources_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -21,7 +22,7 @@ func TestAccApiKey_basic(t *testing.T) {
 	testAccPreCheck(t)
 
 	ts := acctestutil.Suffix()
-	name := fmt.Sprintf("tf-acc-key-%s", ts)
+	name := "tf-acc-key-" + ts
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: providerFactories(),
@@ -81,7 +82,7 @@ func TestAccApiKey_state(t *testing.T) {
 	}
 	testAccPreCheck(t)
 
-	name := fmt.Sprintf("tf-acc-key-state-%s", acctestutil.Suffix())
+	name := "tf-acc-key-state-" + acctestutil.Suffix()
 	var id, secret string
 
 	resource.Test(t, resource.TestCase{
@@ -97,7 +98,7 @@ func TestAccApiKey_state(t *testing.T) {
 						rs := s.RootModule().Resources["reco_api_key.test"]
 						id, secret = rs.Primary.ID, rs.Primary.Attributes["secret"]
 						if id == "" || secret == "" {
-							return fmt.Errorf("missing id or secret")
+							return errors.New("missing id or secret")
 						}
 						return nil
 					},
@@ -110,7 +111,7 @@ func TestAccApiKey_state(t *testing.T) {
 					func(s *terraform.State) error {
 						rs := s.RootModule().Resources["reco_api_key.test"]
 						if rs.Primary.ID != id || rs.Primary.Attributes["secret"] != secret {
-							return fmt.Errorf("omitted state changed the key")
+							return errors.New("omitted state changed the key")
 						}
 						return nil
 					},
@@ -123,7 +124,7 @@ func TestAccApiKey_state(t *testing.T) {
 					func(s *terraform.State) error {
 						rs := s.RootModule().Resources["reco_api_key.test"]
 						if rs.Primary.ID != id || rs.Primary.Attributes["secret"] != secret {
-							return fmt.Errorf("explicit active state recreated the key")
+							return errors.New("explicit active state recreated the key")
 						}
 						return nil
 					},
@@ -164,7 +165,7 @@ func TestAccApiKey_import(t *testing.T) {
 	}
 	testAccPreCheck(t)
 
-	name := fmt.Sprintf("tf-acc-key-imp-%s", acctestutil.Suffix())
+	name := "tf-acc-key-imp-" + acctestutil.Suffix()
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: providerFactories(),

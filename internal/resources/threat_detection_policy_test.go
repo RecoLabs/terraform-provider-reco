@@ -25,7 +25,7 @@ func TestAccThreatDetectionPolicy_basic(t *testing.T) {
 	testAccPreCheck(t)
 
 	ts := acctestutil.Suffix()
-	title := fmt.Sprintf("tf-acc-itdr-policy-%s", ts)
+	title := "tf-acc-itdr-policy-" + ts
 	renamed := title + " Renamed"
 
 	resource.Test(t, resource.TestCase{
@@ -56,7 +56,7 @@ func TestAccThreatDetectionPolicy_instanceToStatus(t *testing.T) {
 	}
 	testAccPreCheck(t)
 
-	title := fmt.Sprintf("tf-acc-itdr-instances-%s", acctestutil.Suffix())
+	title := "tf-acc-itdr-instances-" + acctestutil.Suffix()
 	// The API rejects instance IDs that are not connected on the tenant, so use the tenant's own.
 	instanceIDs := testAccConnectedInstanceIDs(t, 3)
 	statuses := []string{"POLICY_STATUS_OFF", "POLICY_STATUS_ON", "POLICY_STATUS_PREVIEW"}
@@ -111,7 +111,7 @@ func TestAccThreatDetectionPolicy_import(t *testing.T) {
 	testAccPreCheck(t)
 
 	ts := acctestutil.Suffix()
-	title := fmt.Sprintf("tf-acc-itdr-import-%s", ts)
+	title := "tf-acc-itdr-import-" + ts
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: providerFactories(),

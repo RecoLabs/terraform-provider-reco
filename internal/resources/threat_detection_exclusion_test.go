@@ -19,8 +19,8 @@ func TestAccThreatDetectionExclusion_lifecycle(t *testing.T) {
 	testAccPreCheck(t)
 
 	ts := acctestutil.Suffix()
-	policyTitle := fmt.Sprintf("tf-acc-itdr-excl-policy-%s", ts)
-	name := fmt.Sprintf("tf-acc-exclusion-%s", ts)
+	policyTitle := "tf-acc-itdr-excl-policy-" + ts
+	name := "tf-acc-exclusion-" + ts
 	renamed := name + "-renamed"
 	validUntil := "2099-01-01T00:00:00Z"
 
@@ -68,8 +68,8 @@ func TestAccThreatDetectionExclusion_import(t *testing.T) {
 	testAccPreCheck(t)
 
 	ts := acctestutil.Suffix()
-	policyTitle := fmt.Sprintf("tf-acc-itdr-excl-import-%s", ts)
-	name := fmt.Sprintf("tf-acc-exclusion-import-%s", ts)
+	policyTitle := "tf-acc-itdr-excl-import-" + ts
+	name := "tf-acc-exclusion-import-" + ts
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: providerFactories(),

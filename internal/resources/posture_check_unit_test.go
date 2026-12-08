@@ -2,6 +2,7 @@
 package resources_test
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -130,7 +131,7 @@ func TestPostureCheck_recreatedWhenDeletedOutOfBand(t *testing.T) {
 			ConfigPlanChecks: expectAction("reco_posture_check.test", plancheck.ResourceActionCreate),
 			Check: func(*terraform.State) error {
 				if findPostureCheck(srv, "Posture drift one") == nil {
-					return fmt.Errorf("posture check was not recreated")
+					return errors.New("posture check was not recreated")
 				}
 				return nil
 			},

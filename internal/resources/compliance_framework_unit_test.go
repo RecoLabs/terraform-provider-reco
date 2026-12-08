@@ -2,6 +2,7 @@
 package resources_test
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -239,7 +240,7 @@ resource "reco_compliance_framework" "test" {
 				resource.TestCheckResourceAttr(frameworkAddr, "is_active", "true"),
 				func(*terraform.State) error {
 					if fw := findFramework(srv, title); fw == nil || !fw.IsActive {
-						return fmt.Errorf("framework was not created active in Reco")
+						return errors.New("framework was not created active in Reco")
 					}
 					return nil
 				},

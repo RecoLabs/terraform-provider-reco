@@ -19,6 +19,7 @@ linters:
   - fatcontext
   - forbidigo
   - funlen
+  - gocheckcompilerdirectives
   - goconst
   - gocritic
   - gocyclo
@@ -35,6 +36,7 @@ linters:
   - lll
   - loggercheck
   - makezero
+  - mirror
   - misspell
   - modernize
   - nakedret
@@ -43,6 +45,7 @@ linters:
   - noctx
   - nolintlint
   - nosprintfhostport
+  - perfsprint
   - prealloc
   - predeclared
   - promlinter

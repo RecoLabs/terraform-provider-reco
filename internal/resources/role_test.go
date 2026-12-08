@@ -19,7 +19,7 @@ func TestAccRecoRole_basic(t *testing.T) {
 	}
 	testAccPreCheck(t)
 
-	name := fmt.Sprintf("tf-acc-role-%s", acctestutil.Suffix())
+	name := "tf-acc-role-" + acctestutil.Suffix()
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: providerFactories(),
@@ -42,7 +42,7 @@ func TestAccRecoRole_update(t *testing.T) {
 	}
 	testAccPreCheck(t)
 
-	name := fmt.Sprintf("tf-acc-role-upd-%s", acctestutil.Suffix())
+	name := "tf-acc-role-upd-" + acctestutil.Suffix()
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: providerFactories(),
@@ -66,7 +66,7 @@ func TestAccRecoRole_import(t *testing.T) {
 	}
 	testAccPreCheck(t)
 
-	name := fmt.Sprintf("tf-acc-role-imp-%s", acctestutil.Suffix())
+	name := "tf-acc-role-imp-" + acctestutil.Suffix()
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: providerFactories(),

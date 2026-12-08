@@ -3,7 +3,6 @@ package client_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -255,7 +254,7 @@ func TestTimeoutGuidanceIsTheParagraphErrorDetailAppends(t *testing.T) {
 	if got := client.ErrorDetail(err, client.TimeoutUpdate, ""); got != err.Error()+hint {
 		t.Fatalf("ErrorDetail = %q, want the error plus the guidance", got)
 	}
-	if got := client.TimeoutGuidance(fmt.Errorf("HTTP 400"), client.TimeoutUpdate, ""); got != "" {
+	if got := client.TimeoutGuidance(errors.New("HTTP 400"), client.TimeoutUpdate, ""); got != "" {
 		t.Fatalf("non-timeout guidance = %q, want empty", got)
 	}
 }
@@ -270,7 +269,7 @@ func TestErrorDetailAddsRecoveryGuidance(t *testing.T) {
 	if !strings.Contains(update, "apply again") {
 		t.Errorf("update detail = %q", update)
 	}
-	plain := fmt.Errorf("HTTP 400")
+	plain := errors.New("HTTP 400")
 	if got := client.ErrorDetail(plain, client.TimeoutUpdate, ""); got != plain.Error() {
 		t.Errorf("non-timeout detail = %q", got)
 	}

@@ -43,8 +43,8 @@ func TestAccComplianceFramework_basic(t *testing.T) {
 	testAccPreCheck(t)
 
 	suffix := acctestutil.Suffix()
-	title := fmt.Sprintf("tf-acc-compliance-framework-%s", suffix)
-	checkTitle := fmt.Sprintf("tf-acc-compliance-check-%s", suffix)
+	title := "tf-acc-compliance-framework-" + suffix
+	checkTitle := "tf-acc-compliance-check-" + suffix
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: providerFactories(),
@@ -101,7 +101,7 @@ func TestAccComplianceFramework_isActiveForcesReplacement(t *testing.T) {
 	}
 	testAccPreCheck(t)
 
-	title := fmt.Sprintf("tf-acc-compliance-active-%s", acctestutil.Suffix())
+	title := "tf-acc-compliance-active-" + acctestutil.Suffix()
 	config := func(isActive bool) string {
 		return testAccProviderConfig() + fmt.Sprintf(`
 resource "reco_compliance_framework" "test" {
@@ -136,7 +136,7 @@ func TestAccComplianceFramework_driftIsDetectedAndRestored(t *testing.T) {
 	}
 	testAccPreCheck(t)
 
-	title := fmt.Sprintf("tf-acc-compliance-drift-%s", acctestutil.Suffix())
+	title := "tf-acc-compliance-drift-" + acctestutil.Suffix()
 	config := testAccProviderConfig() + fmt.Sprintf(`
 resource "reco_compliance_framework" "test" {
   title    = %q
@@ -170,7 +170,7 @@ func TestAccComplianceFramework_importBuiltInFails(t *testing.T) {
 	testAccPreCheck(t)
 
 	builtIn := findBuiltInComplianceFramework(t)
-	title := fmt.Sprintf("tf-acc-compliance-import-%s", acctestutil.Suffix())
+	title := "tf-acc-compliance-import-" + acctestutil.Suffix()
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: providerFactories(),

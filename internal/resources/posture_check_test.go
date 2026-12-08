@@ -25,7 +25,7 @@ func TestAccPostureCheck_basic(t *testing.T) {
 	testAccPreCheck(t)
 
 	ts := acctestutil.Suffix()
-	title := fmt.Sprintf("tf-acc-posture-check-%s", ts)
+	title := "tf-acc-posture-check-" + ts
 	renamed := title + " Renamed"
 
 	resource.Test(t, resource.TestCase{
@@ -93,7 +93,7 @@ func TestAccPostureCheck_entities(t *testing.T) {
 	}
 	testAccPreCheck(t)
 
-	title := fmt.Sprintf("tf-acc-posture-entities-%s", acctestutil.Suffix())
+	title := "tf-acc-posture-entities-" + acctestutil.Suffix()
 	oneColumn := `[{ name = "Is Admin", jsonata = "payload.isAdmin" }]`
 	twoColumns := `[
     { name = "Is Admin", jsonata = "payload.isAdmin" },
@@ -185,7 +185,7 @@ func TestAccPostureCheck_import(t *testing.T) {
 	testAccPreCheck(t)
 
 	ts := acctestutil.Suffix()
-	title := fmt.Sprintf("tf-acc-posture-import-%s", ts)
+	title := "tf-acc-posture-import-" + ts
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: providerFactories(),
@@ -213,7 +213,7 @@ func TestAccPostureCheck_complianceFrameworks(t *testing.T) {
 	// create, in-place update, and clear lifecycle against an API that stores
 	// the field. This test covers what the live API already does: a check
 	// with no associations, and rejecting a malformed UUID before any call.
-	title := fmt.Sprintf("tf-acc-posture-frameworks-%s", acctestutil.Suffix())
+	title := "tf-acc-posture-frameworks-" + acctestutil.Suffix()
 	var createdID string
 
 	resource.Test(t, resource.TestCase{

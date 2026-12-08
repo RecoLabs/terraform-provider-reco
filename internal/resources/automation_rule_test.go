@@ -18,7 +18,7 @@ func TestAccAutomationRule_lifecycle(t *testing.T) {
 	}
 	testAccPreCheck(t)
 
-	name := fmt.Sprintf("tf-acc-automation-rule-%s", acctestutil.Suffix())
+	name := "tf-acc-automation-rule-" + acctestutil.Suffix()
 	renamed := name + "-renamed"
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: providerFactories(),
@@ -61,7 +61,7 @@ func TestAccAutomationRule_import(t *testing.T) {
 	}
 	testAccPreCheck(t)
 
-	name := fmt.Sprintf("tf-acc-automation-rule-import-%s", acctestutil.Suffix())
+	name := "tf-acc-automation-rule-import-" + acctestutil.Suffix()
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: providerFactories(),
 		CheckDestroy:             checkAutomationRuleDestroyed(name),
