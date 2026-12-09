@@ -375,16 +375,20 @@ func TestComplianceFrameworkValidateConfig_parentControls(t *testing.T) {
 	}
 	tests := []struct {
 		name     string
-		controls []complianceControlModel
 		want     string // substring of the only expected error, or "" for none
+		controls []complianceControlModel
 	}{
-		{"no parents", []complianceControlModel{control("A", ""), control("B", "")}, ""},
-		{"a valid tree", []complianceControlModel{control("A", ""), control("B", "A"), control("C", "B")}, ""},
-		{"parent listed after its child", []complianceControlModel{control("B", "A"), control("A", "")}, ""},
-		{"unknown parent", []complianceControlModel{control("A", "missing")}, `parent_control_id "missing" is not the control_id`},
-		{"own parent", []complianceControlModel{control("A", "A")}, `control "A" cannot be its own parent_control_id`},
-		{"two-control cycle", []complianceControlModel{control("A", "B"), control("B", "A")}, "parent_control_id cycle"},
-		{"cycle that other controls hang off", []complianceControlModel{control("A", "B"), control("B", "A"), control("C", "A")}, "parent_control_id cycle"},
+		{name: "no parents", controls: []complianceControlModel{control("A", ""), control("B", "")}, want: ""},
+		{name: "a valid tree", controls: []complianceControlModel{control("A", ""), control("B", "A"), control("C", "B")}, want: ""},
+		{name: "parent listed after its child", controls: []complianceControlModel{control("B", "A"), control("A", "")}, want: ""},
+		{name: "unknown parent", controls: []complianceControlModel{control("A", "missing")}, want: `parent_control_id "missing" is not the control_id`},
+		{name: "own parent", controls: []complianceControlModel{control("A", "A")}, want: `control "A" cannot be its own parent_control_id`},
+		{name: "two-control cycle", controls: []complianceControlModel{control("A", "B"), control("B", "A")}, want: "parent_control_id cycle"},
+		{
+			name:     "cycle that other controls hang off",
+			controls: []complianceControlModel{control("A", "B"), control("B", "A"), control("C", "A")},
+			want:     "parent_control_id cycle",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

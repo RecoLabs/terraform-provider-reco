@@ -16,15 +16,15 @@ import (
 // dataSourceCase describes one list data source: how to seed n items on the fake API, what the
 // first item should look like, and what to expect around it.
 type dataSourceCase struct {
-	typeName   string // e.g. reco_users
-	listAttr   string // e.g. users
-	listPath   string // API path (without prefix) the data source reads
-	errorTitle string // diagnostic summary when listing fails
-	baseCount  int    // items present on a fresh fake API
-	paginated  bool   // whether the client pages through this list
 	seed       func(srv *fakereco.Server, n int)
 	firstItem  map[string]string // attribute (relative to <listAttr>.<index>) -> value
+	typeName   string            // e.g. reco_users
+	listAttr   string            // e.g. users
+	listPath   string            // API path (without prefix) the data source reads
+	errorTitle string            // diagnostic summary when listing fails
+	baseCount  int               // items present on a fresh fake API
 	firstIndex int               // index of the first seeded item in the list
+	paginated  bool              // whether the client pages through this list
 }
 
 func dataSourceCases() []dataSourceCase {

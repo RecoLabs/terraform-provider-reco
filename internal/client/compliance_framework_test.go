@@ -15,10 +15,8 @@ import (
 )
 
 type recordedRequest struct {
-	method string
-	path   string
-	query  string
-	body   map[string]any
+	body                map[string]any
+	method, path, query string
 }
 
 // newRecordingServer answers every request with status and respBody and records
@@ -86,9 +84,9 @@ func TestCreateComplianceFramework_sendsExplicitInactive(t *testing.T) {
 
 func TestUpsertComplianceFramework(t *testing.T) {
 	tests := []struct {
+		wantControls any
 		name         string
 		controls     []client.ComplianceControl
-		wantControls any
 	}{
 		{
 			name:         "nil controls are sent as an empty list",

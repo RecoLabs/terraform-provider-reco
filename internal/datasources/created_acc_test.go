@@ -33,13 +33,10 @@ func testCheckListContains(addr, listAttr, attr, want string) resource.TestCheck
 }
 
 type createdCase struct {
-	name     string
-	dsType   string
-	listAttr string
-	nameAttr string
-	dep      string                   // address of the resource the data source must be read after
-	object   func(name string) string // HCL creating the object; name is the identifying value
-	ident    func(suffix string) string
+	object                           func(name string) string // HCL creating the object; name is the identifying value
+	ident                            func(suffix string) string
+	name, dsType, listAttr, nameAttr string
+	dep                              string // address of the resource the data source must be read after
 }
 
 func createdCases() []createdCase {

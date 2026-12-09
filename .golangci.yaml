@@ -85,6 +85,9 @@ linters:
     funlen:
       lines: 100
       statements: 50
+    govet:
+      enable:
+      - fieldalignment
     gocritic:
       enabled-tags:
       - diagnostic
@@ -134,6 +137,12 @@ linters:
     - legacy
     - std-error-handling
     rules:
+    # fieldalignment checks tests only: in production code, a struct's field order is
+    # chosen for readers and, for bun and proto-mapped structs, for column order.
+    - path-except: _test\.go$
+      linters:
+      - govet
+      text: '^fieldalignment: '
     - path: (.+)\.go$
       text: G101
     - path: (.+)\.go$
