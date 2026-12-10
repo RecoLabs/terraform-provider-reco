@@ -49,35 +49,31 @@ var (
 )
 
 type failRule struct {
-	method, pathContains string
-	status               int
-	body                 string
+	method, pathContains, body string
+	status                     int
 }
 
 // Server is a running fake Reco API.
 type Server struct {
+	postureDefs          map[string]client.PostureCheckDefinition
+	staleAutomationRule  *client.AutomationRule
+	fwCache              map[string][]byte // nil unless CacheComplianceList was called
+	controls             map[string][]client.ComplianceControl
+	policyInstanceStatus map[string]map[string]string
 	*httptest.Server
-
-	mu                       sync.Mutex
-	seq                      int
-	users                    []client.RecoUser
-	roles                    []client.RecoRole
-	posture                  []client.PostureCheck
-	postureDefs              map[string]client.PostureCheckDefinition
-	policies                 []client.ThreatDetectionPolicy
-	policyInstanceStatus     map[string]map[string]string
-	exclusions               []client.ThreatDetectionExclusion
-	automationRules          []client.AutomationRule
-	keys                     []client.ApiKey
-	integs                   []client.Integration
-	frameworks               []client.ComplianceFramework
-	controls                 map[string][]client.ComplianceControl
-	fwCache                  map[string][]byte // nil unless CacheComplianceList was called
-	fails                    []failRule
-	requests                 []string
-	automationRuleListHides  int
-	staleAutomationRule      *client.AutomationRule
-	staleAutomationRulesLeft int
+	posture                                                []client.PostureCheck
+	frameworks                                             []client.ComplianceFramework
+	roles                                                  []client.RecoRole
+	exclusions                                             []client.ThreatDetectionExclusion
+	automationRules                                        []client.AutomationRule
+	keys                                                   []client.ApiKey
+	integs                                                 []client.Integration
+	policies                                               []client.ThreatDetectionPolicy
+	users                                                  []client.RecoUser
+	requests                                               []string
+	fails                                                  []failRule
+	seq, automationRuleListHides, staleAutomationRulesLeft int
+	mu                                                     sync.Mutex
 }
 
 // New starts a fake API and shuts it down when the test ends.
@@ -122,7 +118,7 @@ provider "reco" {
 func (s *Server) FailWith(method, pathContains string, status int, body string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.fails = append(s.fails, failRule{method, pathContains, status, body})
+	s.fails = append(s.fails, failRule{method: method, pathContains: pathContains, status: status, body: body})
 }
 
 // ClearFailures removes all rules added by FailWith.

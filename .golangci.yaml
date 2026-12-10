@@ -137,9 +137,9 @@ linters:
     - legacy
     - std-error-handling
     rules:
-    # fieldalignment checks tests only: in production code, a struct's field order is
-    # chosen for readers and, for bun and proto-mapped structs, for column order.
-    - path-except: _test\.go$
+    # fieldalignment checks tests and, so far, only the test-only code outside them: files
+    # named for tests, test-helper directories, local Docker fixtures, mocks and fakes.
+    - path-except: _test\.go$|test[_-]?(util|helper|export|fixture)s?\.go$|(test|mock|fake|local(azurite|clickhouse|kafka|keyvault|postgres|redis))[^/]*/|(docker|miniredisext)/
       linters:
       - govet
       text: '^fieldalignment: '
